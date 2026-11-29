@@ -378,7 +378,11 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
         grandTotal: toOptionalNumber(candidate.grandTotal),
         confidence: Math.max(0, Math.min(1, Number(candidate.confidence ?? 0))),
       })) : [];
-    const detectedCount = Math.max(Number(rawCheck.detected_count ?? rawCheck.detectedCount ?? candidates.length) || 0, candidates.length);
+    const detectedCount = Math.max(
+      Number(rawCheck.detected_count ?? rawCheck.detectedCount ?? (selectedPosition ? 2 : Math.max(candidates.length, 1))) || 0,
+      candidates.length,
+      selectedPosition ? 2 : 1
+    );
     const multiInvoiceCheck = {
       detected_count: detectedCount,
       requires_user_selection: detectedCount > 1 && !selectedPosition,
