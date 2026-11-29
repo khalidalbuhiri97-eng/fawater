@@ -28,6 +28,7 @@ const responseSchema = {
     grandTotal: { type: "NUMBER", nullable: true },
     notes: { type: "STRING" },
     overall_confidence: { type: "NUMBER" },
+    field_confidence: { type: "OBJECT", additionalProperties: { type: "NUMBER" } },
     extraction_notes: { type: "ARRAY", items: { type: "STRING" } },
     unclear_fields: { type: "ARRAY", items: { type: "STRING" } },
     items: {
@@ -78,13 +79,17 @@ function auditInvoice(data: any) {
       unclear.add("grandTotal");
     }
   }
+  const fieldConfidence = data.field_confidence && typeof data.field_confidence === "object" ? data.field_confidence : {};
+  for (const [field, score] of Object.entries(fieldConfidence)) {
+    if (Number(score) < 0.75) unclear.add(field);
+  }
   const confidence = Number(data.overall_confidence ?? 0);
   const needsReview = confidence < 0.85 || unclear.size > 0 || notes.length > 0;
   return { ...data, audit_notes: notes, unclear_fields: [...unclear], needs_human_review: needsReview };
 }
 
 async function geminiExtract(apiKey: string, model: string, mime: string, base64: string, corrective = "") {
-  const prompt = `اقرأ الفاتورة بدقة ولا تخمّن الأرقام. إذا لم يكن الحقل مقروءاً أعد null وأضفه إلى unclear_fields. قيّم ثقتك من 0 إلى 1 لكل صنف وفي overall_confidence. استخرج أسماء الأصناف والكميات والأسعار والضرائب والخصومات والإجماليات كما تظهر. ${corrective}`;
+  const prompt = `اقرأ الفاتورة بدقة ولا تخمّن الأرقام. إذا لم يكن الحقل مقروءاً أعد null وأضفه إلى unclear_fields. قيّم ثقتك من 0 إلى 1 لكل حقل داخل field_confidence ولكل صنف وفي overall_confidence. استخرج أسماء الأصناف والكميات والأسعار والضرائب والخصومات والإجماليات كما تظهر. ${corrective}`;
   const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
