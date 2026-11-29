@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { createHash } from 'node:crypto';
 import { getSupabaseAdmin } from './supabaseAdmin.js';
 
 // Use Gemini 3.5 Flash-Lite by default; allow an explicit valid server-side override.
@@ -143,6 +144,7 @@ export interface ExtractInvoiceInput {
   organizationName?: string;
   activityType?: string;
   manualDocumentType?: string;
+  selectedPosition?: 'top' | 'bottom' | null;
 }
 
 export interface ExtractedInvoiceData {
@@ -167,6 +169,10 @@ export interface ExtractedInvoiceData {
   notes: string;
   items: any[];
   customFieldsExtracted: Record<string, any>;
+  multi_invoice_check?: { detected_count: number; requires_user_selection: boolean; selected_position: 'top' | 'bottom' | null; candidates: Array<{ position: 'top' | 'bottom'; issuerName: string; invoiceNumber: string; grandTotal: number | null; confidence: number }> };
+  image_sha256?: string;
+  invoice_data_fingerprint?: string;
+  fingerprint?: string;
 }
 
 export class ExtractionValidationError extends Error {
@@ -191,6 +197,7 @@ export async function extractInvoiceWithGemini(
     activityType,
     invoiceId,
     manualDocumentType,
+    selectedPosition,
   } = input;
 
   const normalizedManualType = normalizeDocumentType(manualDocumentType);
@@ -258,12 +265,15 @@ export async function extractInvoiceWithGemini(
     const prompt = `استخرج بيانات المستند المرفق كـ JSON فقط، دون شرح.
 السياق: ${organizationName || 'مؤسسة'}؛ النشاط: ${activityType || 'تجاري'}.
 ${typeInstruction}
-قاعدة إلزامية لتراكب الفواتير: إذا ظهرت في الصورة فاتورة فوق أخرى أو أكثر من إيصال متراكب (ورق فوق ورق): اعتمد واستخرج بيانات الفاتورة العليا الظاهرة في المقدمة فقط، واترك الفاتورة السفلية أو الخلفية تماماً ولا تأخذ منها أي رقم أو تاريخ أو اسم أو ضريبة أو إجمالي.
-المفاتيح:
+فحص تعدد الفواتير إلزامي قبل الاستخراج: افحص كامل الصورة بحثاً عن فاتورتين منفصلتين أو إيصالين مستقلين في موضعين رأسيين (علوي وسفلي). لا تعتبر تكرار النص داخل فاتورة واحدة فاتورة ثانية.
+أعد أولاً multi_invoice_check بالشكل {detected_count:number, requires_user_selection:boolean, selected_position:"top"|"bottom"|null, candidates:[{position:"top"|"bottom",issuerName,invoiceNumber,grandTotal,confidence}]}.
+إذا اكتشفت فاتورتين ولم يرسل selectedPosition، لا تدمج بياناتهما ولا تستخرج فاتورة افتراضية؛ أعد المرشحين فقط مع requires_user_selection=true.
+إذا أرسل المستخدم selectedPosition، استخرج موضعه وحده وتجاهل الآخر تماماً، ولا تستخدم أي رقم أو تاريخ أو مبلغ من الجزء الآخر.
+المفاتيح عند وجود اختيار أو فاتورة واحدة:
 documentType, classificationReason, invoiceNumber, invoiceDate(YYYY-MM-DD), day(عربي),
 issuerName, paymentMethod, clientName, issuerTaxId, clientTaxId, currency,
 subtotal, taxAmount, taxRate, discount, grandTotal, cashSales, networkSales,
-notes, items[{name,code,quantity,unit,unitPrice,discount,tax,total}],
+notes, items[{name,code,sku,quantity,unit,unitPrice,discount,discountPercent,discountType,tax,total}],
 customFieldsExtracted.
 الحقول غير المقروءة أو غير الموجودة = null، وitems = [] عند عدم وجود أصناف.
 لا تخمّن أي قيمة أو تاريخ؛ لا تفترض نسبة ضريبة. استخرج cashSales وnetworkSales فقط إذا ظهرتا منفصلتين صراحة.
@@ -349,6 +359,27 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
       }
     }
 
+    const rawCheck = parsedData.multi_invoice_check || parsedData.multiInvoiceCheck || {};
+    const candidates = Array.isArray(rawCheck.candidates) ? rawCheck.candidates
+      .filter((candidate: any) => candidate && (candidate.position === 'top' || candidate.position === 'bottom'))
+      .map((candidate: any) => ({
+        position: candidate.position,
+        issuerName: candidate.issuerName ? String(candidate.issuerName).trim() : '',
+        invoiceNumber: candidate.invoiceNumber ? String(candidate.invoiceNumber).trim() : '',
+        grandTotal: toOptionalNumber(candidate.grandTotal),
+        confidence: Math.max(0, Math.min(1, Number(candidate.confidence ?? 0))),
+      })) : [];
+    const detectedCount = Math.max(Number(rawCheck.detected_count ?? rawCheck.detectedCount ?? candidates.length) || 0, candidates.length);
+    const multiInvoiceCheck = {
+      detected_count: detectedCount,
+      requires_user_selection: detectedCount > 1 && !selectedPosition,
+      selected_position: selectedPosition || null,
+      candidates,
+    };
+    if (multiInvoiceCheck.requires_user_selection) {
+      return { multi_invoice_check: multiInvoiceCheck } as ExtractedInvoiceData;
+    }
+
     const sanitized: ExtractedInvoiceData = {
       documentType: hasManualClassification
         ? normalizedManualType
@@ -383,6 +414,30 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
           ? parsedData.customFieldsExtracted
           : {},
     };
+
+    const imageSha256 = createHash('sha256').update(Buffer.from(cleanBase64, 'base64')).digest('hex');
+    const invoiceIdentity = [
+      sanitized.issuerTaxId,
+      sanitized.issuerName.toLocaleLowerCase('en'),
+      sanitized.invoiceNumber.toLocaleLowerCase('en'),
+      sanitized.invoiceDate,
+      sanitized.clientTaxId,
+      sanitized.currency.toLocaleUpperCase('en'),
+      sanitized.grandTotal === null ? '' : Number(sanitized.grandTotal).toFixed(2),
+    ].map((value) => String(value ?? '').trim().replace(/\\s+/g, ' ')).join('|');
+    const invoiceDataFingerprint = createHash('sha256').update(invoiceIdentity).digest('hex');
+    const combinedFingerprint = createHash('sha256')
+      .update(imageSha256 + '|' + invoiceDataFingerprint + '|' + (selectedPosition || 'single'))
+      .digest('hex');
+    sanitized.multi_invoice_check = {
+      detected_count: detectedCount || 1,
+      requires_user_selection: false,
+      selected_position: selectedPosition || null,
+      candidates,
+    };
+    sanitized.image_sha256 = imageSha256;
+    sanitized.invoice_data_fingerprint = invoiceDataFingerprint;
+    sanitized.fingerprint = combinedFingerprint;
 
     await logAiExtraction({
       invoiceId,
