@@ -1244,6 +1244,49 @@ export class ServerBatchQueueManager {
             manualDocumentType: item.manualDocumentType,
           });
 
+          if (ext.multi_invoice_check?.requires_user_selection) {
+            const doneIso = new Date().toISOString();
+            const imageSha256 = crypto.createHash('sha256')
+              .update(Buffer.from(stripDataUrlPrefix(base64), 'base64'))
+              .digest('hex');
+            const selectionRecord = {
+              ...(item.invoiceRecord || {}),
+              id: item.invoiceId,
+              organizationId: batch.organizationId,
+              entryMethod: 'ai',
+              status: 'تحتاج مراجعة',
+              processingStatus: 'completed' as TaskProcessingStatus,
+              multiInvoiceCheck: ext.multi_invoice_check,
+              selectedPosition: undefined,
+              needsHumanReview: true,
+              items: [],
+              extraColumnsData: {
+                ...(item.invoiceRecord?.extraColumnsData || {}),
+                imageSha256,
+                multiInvoiceCheck: ext.multi_invoice_check,
+              },
+              errorMessage: undefined,
+              updatedAt: doneIso,
+            };
+            const dbSave = await this.upsertOrganizationAndInvoiceToSupabase({
+              organization: {
+                id: batch.organizationId,
+                name: batch.organizationName,
+                activityType: batch.activityType,
+                excelFileName: batch.excelFileName,
+                customFields: batch.customFields,
+              },
+              invoice: selectionRecord,
+            });
+            selectionRecord.syncStatus = dbSave.ok ? 'synced' : 'pending';
+            item.status = 'completed';
+            item.errorMessage = undefined;
+            item.invoiceRecord = selectionRecord;
+            item.updatedAt = doneIso;
+            batch.supabaseSynced = batch.supabaseSynced && dbSave.ok;
+            if (!dbSave.ok && !batch.supabaseWarning) batch.supabaseWarning = dbSave.warning;
+            batch.updatedAt = doneIso;
+          } else {
           const classifiedType =
             item.manualDocumentType === 'مبيعات' || item.manualDocumentType === 'مشتريات'
               ? item.manualDocumentType
@@ -1354,6 +1397,7 @@ export class ServerBatchQueueManager {
           batch.supabaseSynced = batch.supabaseSynced && dbSave.ok;
           if (!dbSave.ok && !batch.supabaseWarning) batch.supabaseWarning = dbSave.warning;
           batch.updatedAt = doneIso;
+          }
         } catch (err: any) {
           // Single-invoice failure NEVER stops the rest of the batch
           const failIso = new Date().toISOString();
