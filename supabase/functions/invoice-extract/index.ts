@@ -117,11 +117,11 @@ Deno.serve(async (req: Request) => {
   if (!authHeader.startsWith("Bearer ")) return json({ error: "Authentication required" }, 401);
 
   let fingerprint = "";
+  let actorId = "";
   const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   try {
     const input = await req.json();
     const bearer = authHeader.slice(7);
-    let actorId = "";
     if (bearer === serviceKey) {
       // Trusted server worker path. The service key is never sent to browsers.
       actorId = String(input.user_id || "");
