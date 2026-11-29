@@ -357,6 +357,7 @@ export async function generateOfficialExcelOnServer(params: {
   const salesBoxBalCol = findColumnByKeywords(salesSheetInfo.columns, ['رصيد الصندوق']);
   const salesNetBalCol = findColumnByKeywords(salesSheetInfo.columns, ['رصيد الشبكة']);
 
+  const purOperationCol = findColumnByKeywords(purchasesSheetInfo.columns, ['#', 'رقم العملية']);
   const purDateCol = findColumnByKeywords(purchasesSheetInfo.columns, ['تاريخ الفاتورة', 'تأريخ الفاتورة', 'التاريخ', 'تاريخ', 'تأريخ']);
   const purPaymentCol = findColumnByKeywords(purchasesSheetInfo.columns, ['طريقة الدفع', 'الدفع']);
   const purSupplierCol = findColumnByKeywords(purchasesSheetInfo.columns, ['اسم المورد', 'المورد']);
@@ -470,6 +471,7 @@ export async function generateOfficialExcelOnServer(params: {
       ensureWritableRowBeforeTotals(purchasesWs, nextPurchasesRow, purchasesSheetInfo, workbook);
       const row = purchasesWs.getRow(nextPurchasesRow);
 
+      if (purOperationCol) row.getCell(purOperationCol.colNumber).value = nextPurchasesRow - purchasesSheetInfo.dataStartRowNumber + 1;
       if (purDateCol) {
         const dateCell = row.getCell(purDateCol.colNumber);
         dateCell.value = parseExcelDateValue(inv.invoiceDate);
@@ -547,6 +549,7 @@ export async function generateOfficialExcelOnServer(params: {
       dateCell.value = null;
       dateCell.numFmt = 'dd/mm/yyyy';
     }
+    if (purOperationCol) totalsRow.getCell(purOperationCol.colNumber).value = null;
     if (purInvoiceNumberCol) totalsRow.getCell(purInvoiceNumberCol.colNumber).value = null;
     const dataEnd = Math.max(purchasesSheetInfo.dataStartRowNumber, nextPurchasesRow - 1);
     for (const col of [purSubtotalCol, purTaxCol, purTotalCol]) {
