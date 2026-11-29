@@ -1,5 +1,5 @@
 import { authenticatedFetch } from '../auth/supabaseClient';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   ChevronLeft,
@@ -14,6 +14,8 @@ import {
   Image as ImageIcon,
   FileSpreadsheet,
   Loader2,
+  Maximize2,
+  Contrast,
 } from 'lucide-react';
 import { InvoiceRecord, Operation, DocumentType } from '../types';
 import { getInvoiceImage, saveInvoiceImage } from '../services/dbService';
@@ -57,6 +59,10 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
 
   const [zoom, setZoom] = useState(1);
   const [imageRotation, setImageRotation] = useState(0);
+  const [highContrast, setHighContrast] = useState(false);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
+  const imageViewerRef = useRef<HTMLDivElement>(null);
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
   const [extractingSingle, setExtractingSingle] = useState(false);
   const [exportingAll, setExportingAll] = useState(false);
@@ -68,6 +74,8 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   useEffect(() => {
     setZoom(1);
     setImageRotation(0);
+    setPan({ x: 0, y: 0 });
+    setHighContrast(false);
     setImageLightboxOpen(false);
     if (!currentInvoice) return;
     if (currentInvoice.documentType === 'مبيعات' || currentInvoice.documentType === 'مشتريات') {
@@ -184,6 +192,11 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   };
 
   const handleApproveAndNext = async () => {
+    if (currentInvoice.multiInvoiceCheck?.requires_user_selection ||
+        (Number(currentInvoice.multiInvoiceCheck?.detected_count || 0) > 1 && !currentInvoice.selectedPosition)) {
+      setMsg({ type: 'error', text: 'اكتُشفت أكثر من فاتورة في الصورة. اختر الفاتورة العليا أو السفلية أولاً قبل الاعتماد.' });
+      return;
+    }
     if (currentDuplicateMatch.isDuplicate) {
       setMsg({
         type: 'error',
@@ -255,7 +268,8 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     try {
       const nowIso = new Date().toISOString();
       const isEligible = (inv: InvoiceRecord): boolean => {
-        if (inv.status === 'فشل') return false;
+        if (inv.status === 'فشل' || inv.multiInvoiceCheck?.requires_user_selection ||
+            (Number(inv.multiInvoiceCheck?.detected_count || 0) > 1 && !inv.selectedPosition)) return false;
         if (inv.documentType !== 'مبيعات' && inv.documentType !== 'مشتريات') return false;
         if (!inv.invoiceDate || !inv.invoiceDate.trim()) return false;
         if (inv.documentType === 'مبيعات') {
@@ -363,7 +377,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     }
   };
 
-  const handleRunAiForThis = async () => {
+  const handleRunAiForThis = async (selectedPosition?: 'top' | 'bottom') => {
     if (!activeImg?.base64) return;
     setExtractingSingle(true);
     setMsg(null);
@@ -382,12 +396,25 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           organizationName: operation.name,
           activityType: operation.activityType,
           manualDocumentType: aiClassifyHint,
+          ...(selectedPosition ? { selectedPosition } : {}),
         }),
       });
 
       const data = await res.json();
       if (res.ok && data.success && data.data) {
         const ext = data.data;
+        if (ext.multi_invoice_check?.requires_user_selection) {
+          updateInvoiceInList({
+            ...currentInvoice,
+            multiInvoiceCheck: ext.multi_invoice_check,
+            selectedPosition: undefined,
+            status: 'تحتاج مراجعة',
+            needsHumanReview: true,
+            updatedAt: new Date().toISOString(),
+          });
+          setMsg({ type: 'success', text: 'اكتشف النظام أكثر من فاتورة في الصورة. اختر الفاتورة العليا أو السفلية لمتابعة الاستخراج.' });
+          return;
+        }
         const classifiedType: DocumentType =
           aiClassifyHint === 'مبيعات' || aiClassifyHint === 'مشتريات'
             ? aiClassifyHint
@@ -419,6 +446,21 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           cashSales: toOptionalNum(ext.cashSales) ?? currentInvoice.cashSales,
           networkSales: toOptionalNum(ext.networkSales) ?? currentInvoice.networkSales,
           notes: ext.notes || currentInvoice.notes,
+          selectedPosition: selectedPosition || currentInvoice.selectedPosition,
+          multiInvoiceCheck: ext.multi_invoice_check || currentInvoice.multiInvoiceCheck,
+          needsHumanReview: Boolean(ext.needs_human_review ?? ext.needsHumanReview ?? false),
+          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : currentInvoice.auditNotes,
+          unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : currentInvoice.unclearFields,
+          imageSha256: ext.image_sha256 || currentInvoice.imageSha256,
+          invoiceDataFingerprint: ext.invoice_data_fingerprint || currentInvoice.invoiceDataFingerprint,
+          combinedFingerprint: ext.fingerprint || currentInvoice.combinedFingerprint,
+          extraColumnsData: {
+            ...(currentInvoice.extraColumnsData || {}),
+            ...(ext.image_sha256 ? { imageSha256: ext.image_sha256 } : {}),
+            ...(ext.invoice_data_fingerprint ? { invoiceDataFingerprint: ext.invoice_data_fingerprint } : {}),
+            ...(ext.fingerprint ? { combinedFingerprint: ext.fingerprint } : {}),
+            ...(selectedPosition ? { selectedPosition } : {}),
+          },
           items: Array.isArray(ext.items)
             ? ext.items.map((it: any) => ({
                 id: generateUuid(),
@@ -569,6 +611,41 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {currentInvoice.multiInvoiceCheck?.requires_user_selection && (
+        <div className="shrink-0 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950">
+          <div className="mb-2 flex items-center gap-2 text-sm font-extrabold">
+            <AlertTriangle className="h-5 w-5" />
+            اكتُشفت {currentInvoice.multiInvoiceCheck.detected_count} فواتير داخل الصورة — اختر الفاتورة المطلوبة
+          </div>
+          <p className="mb-3 text-xs">لن يتم اعتماد الفاتورتين معاً أو احتساب أي مبلغ مزدوج. اختر واحدة للمتابعة، وسيبقى التصدير معطلاً حتى اعتمادها.</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {(['top', 'bottom'] as const).map((position) => {
+              const candidate = currentInvoice.multiInvoiceCheck?.candidates.find((item) => item.position === position);
+              return (
+                <div key={position} className="rounded-lg border border-amber-300 bg-white p-3">
+                  <div className="mb-1 font-bold">{position === 'top' ? 'الفاتورة العليا' : 'الفاتورة السفلية'}</div>
+                  <div className="text-xs text-slate-700">المورد: {candidate?.issuerName || 'غير واضح'}</div>
+                  <div className="text-xs text-slate-700">رقم الفاتورة: {candidate?.invoiceNumber || 'غير واضح'}</div>
+                  <div className="text-xs text-slate-700">الإجمالي: {candidate?.grandTotal ?? 'غير واضح'}</div>
+                  <div className="mb-2 text-xs text-slate-500">الثقة: {Math.round((candidate?.confidence || 0) * 100)}%</div>
+                  <button type="button" disabled={extractingSingle} onClick={() => void handleRunAiForThis(position)}
+                    className="w-full rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                    {position === 'top' ? 'اعتماد الفاتورة العليا' : 'اعتماد الفاتورة السفلية'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {currentInvoice.needsHumanReview && (
+        <div className="shrink-0 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+          <div className="font-bold">تحتاج هذه الفاتورة إلى مراجعة بشرية</div>
+          {(currentInvoice.auditNotes || []).map((note, index) => <div key={index}>• {note}</div>)}
+          {(currentInvoice.unclearFields || []).length > 0 && <div className="mt-1">الحقول غير الواضحة: {currentInvoice.unclearFields?.join('، ')}</div>}
         </div>
       )}
 
