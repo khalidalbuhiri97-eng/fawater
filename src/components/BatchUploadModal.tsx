@@ -15,7 +15,9 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  Crop,
 } from 'lucide-react';
+import { InvoiceCropEditor } from './InvoiceCropEditor';
 import { InvoiceRecord, Operation } from '../types';
 import { saveInvoiceImage } from '../services/dbService';
 import { generateUuid } from '../services/localStore';
@@ -103,8 +105,9 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   // AI mode state
   const [aiDefaultClassification, setAiDefaultClassification] = useState<AiClassificationChoice>('auto');
   const [selectedFiles, setSelectedFiles] = useState<
-    { file: File; sha256: string; classification: AiClassificationChoice }[]
+    { file: File; sha256: string; classification: AiClassificationChoice; cropConfirmed: boolean }[]
   >([]);
+  const [cropEditorIndex, setCropEditorIndex] = useState<number | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressLabel, setUploadProgressLabel] = useState('تهيئة الملفات للرفع...');
@@ -436,10 +439,16 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
         }
         setDuplicateNotice(msg);
       }
+      const firstNewIndex = selectedFiles.length;
+      const firstImageOffset = accepted.findIndex(({ file }) => file.type.startsWith('image/'));
       setSelectedFiles((prev) => [
         ...prev,
-        ...accepted.map(({ file, sha256 }) => ({ file, sha256, classification: aiDefaultClassification })),
+        ...accepted.map(({ file, sha256 }) => ({
+          file, sha256, classification: aiDefaultClassification,
+          cropConfirmed: file.type === 'application/pdf',
+        })),
       ]);
+      if (firstImageOffset >= 0) setCropEditorIndex(firstNewIndex + firstImageOffset);
     } catch {
       setErrorMsg('تعذر قراءة أو فحص أحد الملفات المختارة.');
     }
@@ -447,6 +456,12 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
 
   const handleStartAiExtraction = async () => {
     if (selectedFiles.length === 0 || extracting) return;
+    const pendingCropIndex = selectedFiles.findIndex((item) => item.file.type.startsWith('image/') && !item.cropConfirmed);
+    if (pendingCropIndex >= 0) {
+      setCropEditorIndex(pendingCropIndex);
+      setErrorMsg('يرجى مراجعة إطار الاقتصاص واعتماده لكل صورة قبل بدء المعالجة.');
+      return;
+    }
     if (selectedFiles.length > 50) { setErrorMsg('الحد الأقصى للدفعة الواحدة 50 فاتورة.'); return; }
     const totalBytes = selectedFiles.reduce((sum, item) => sum + item.file.size, 0);
     if (totalBytes > 150 * 1024 * 1024) { setErrorMsg('إجمالي حجم الدفعة يتجاوز 150 ميغابايت. قسّم الفواتير إلى دفعات أصغر.'); return; }
@@ -917,6 +932,9 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
 
               {selectedFiles.length > 0 && (
                 <div>
+                  <div className="mb-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-5 text-sky-900">
+                    راجع حدود كل فاتورة في أداة الاقتصاص واعتمدها قبل إرسال الصورة للتحليل. ملفات PDF تمر دون تغيير.
+                  </div>
                   <div className="flex items-center justify-between mb-2">
                     <span className="font-bold text-xs text-slate-700">الملفات المختارة ({selectedFiles.length})</span>
                     <button
@@ -938,8 +956,18 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <span className="font-medium text-slate-800 truncate">{f.file.name}</span>
                           <span className="text-slate-400 shrink-0">{(f.file.size / 1024).toFixed(1)} KB</span>
+                          {f.file.type.startsWith('image/') && (
+                            <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${f.cropConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                              {f.cropConfirmed ? 'تم الاقتصاص' : 'بانتظار الاقتصاص'}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {f.file.type.startsWith('image/') && (
+                            <button type="button" onClick={() => setCropEditorIndex(idx)} className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold ${f.cropConfirmed ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-900'}`}>
+                              <Crop className="h-3.5 w-3.5"/>{f.cropConfirmed ? 'تعديل' : 'اقتصاص'}
+                            </button>
+                          )}
                           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
                             {(['auto', 'مبيعات', 'مشتريات'] as AiClassificationChoice[]).map((choice) => (
                               <button
@@ -1000,7 +1028,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={selectedFiles.length === 0}
+                disabled={selectedFiles.length === 0 || selectedFiles.some((item) => item.file.type.startsWith('image/') && !item.cropConfirmed)}
                 onClick={handleStartAiExtraction}
                 className="w-full sm:w-auto justify-center px-4 sm:px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-300 text-white rounded-xl text-sm font-bold shadow-md flex items-center gap-2"
               >
@@ -1011,6 +1039,24 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
           </div>
         )}
       </div>
+      {cropEditorIndex !== null && selectedFiles[cropEditorIndex] && selectedFiles[cropEditorIndex].file.type.startsWith('image/') && (
+        <InvoiceCropEditor
+          file={selectedFiles[cropEditorIndex].file}
+          onClose={() => setCropEditorIndex(null)}
+          onApply={async (croppedFile) => {
+            const index = cropEditorIndex;
+            const sha256 = await computeFileSha256(croppedFile);
+            setSelectedFiles((prev) => prev.map((item, itemIndex) =>
+              itemIndex === index ? { ...item, file: croppedFile, sha256, cropConfirmed: true } : item
+            ));
+            setCropEditorIndex(null);
+            const nextIndex = selectedFiles.findIndex((item, itemIndex) =>
+              itemIndex > index && item.file.type.startsWith('image/') && !item.cropConfirmed
+            );
+            if (nextIndex >= 0) setCropEditorIndex(nextIndex);
+          }}
+        />
+      )}
       {imageLightboxOpen && manualImage && manualImage.mimeType !== "application/pdf" && (
         <div
           className="fixed inset-0 z-[100] flex h-[100dvh] w-screen flex-col overflow-hidden bg-black"
