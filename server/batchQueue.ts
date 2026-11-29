@@ -306,6 +306,10 @@ export class ServerBatchQueueManager {
           balance: invoice.balance ?? null,
           notes: invoice.notes || '',
           classification_reason: invoice.classificationReason || '',
+          overall_confidence: invoice.overallConfidence ?? null,
+          needs_human_review: Boolean(invoice.needsHumanReview),
+          audit_notes: Array.isArray(invoice.auditNotes) ? invoice.auditNotes : [],
+          unclear_fields: Array.isArray(invoice.unclearFields) ? invoice.unclearFields : [],
           status: invoice.status,
           error_message: invoice.errorMessage || null,
           custom_fields_values: invoice.customFieldsValues || {},
@@ -1298,6 +1302,10 @@ export class ServerBatchQueueManager {
             cashSales: toOptionalNum(ext.cashSales),
             networkSales: toOptionalNum(ext.networkSales),
             notes: ext.notes || '',
+            overallConfidence: Number(ext.overall_confidence ?? 0),
+            needsHumanReview: Boolean(ext.needs_human_review),
+            auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : [],
+            unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : [],
             items: Array.isArray(ext.items)
               ? ext.items.map((it: any) => ({
                   id: it?.id && UUID_REGEX.test(it.id) ? it.id : crypto.randomUUID(),
