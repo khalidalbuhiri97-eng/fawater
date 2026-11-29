@@ -131,7 +131,11 @@ export async function getInvoiceImage(
   // Prefer direct authenticated Storage download. This avoids sending large base64 images through Vercel Functions.
   if (storagePath && typeof navigator !== 'undefined' && navigator.onLine) {
     try {
-      const { data: blob, error } = await getSupabaseBrowserClient().storage.from('invoice-images').download(storagePath);
+      const storage = getSupabaseBrowserClient().storage.from('invoice-images');
+      const { data: signed, error: signedError } = await storage.createSignedUrl(storagePath, 300);
+      const response = !signedError && signed?.signedUrl ? await fetch(signed.signedUrl) : null;
+      const blob = response?.ok ? await response.blob() : null;
+      const error = signedError || (!response?.ok ? new Error('تعذر إنشاء رابط آمن لمعاينة صورة الفاتورة.') : null);
       if (!error && blob) {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
