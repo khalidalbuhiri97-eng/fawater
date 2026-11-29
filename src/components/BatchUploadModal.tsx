@@ -82,6 +82,51 @@ async function computeFileSha256(file: File): Promise<string> {
   return '';
 }
 
+
+async function inspectInvoiceImageQuality(file: File): Promise<string[]> {
+  if (!file.type.startsWith('image/')) return [];
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 360 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return [];
+    context.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const pixels = context.getImageData(0, 0, width, height).data;
+    let brightness = 0;
+    const gray = new Float32Array(width * height);
+    for (let i = 0, p = 0; i < pixels.length; i += 4, p++) {
+      const value = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+      gray[p] = value;
+      brightness += value;
+    }
+    brightness /= gray.length || 1;
+    let edgeEnergy = 0;
+    let samples = 0;
+    for (let y = 1; y < height - 1; y += 2) {
+      for (let x = 1; x < width - 1; x += 2) {
+        const p = y * width + x;
+        const lap = 4 * gray[p] - gray[p - 1] - gray[p + 1] - gray[p - width] - gray[p + width];
+        edgeEnergy += lap * lap;
+        samples++;
+      }
+    }
+    const blurScore = samples ? edgeEnergy / samples : 0;
+    const warnings: string[] = [];
+    if (brightness < 42) warnings.push('الإضاءة منخفضة جداً');
+    if (blurScore < 18) warnings.push('الصورة تبدو ضبابية أو خارج التركيز');
+    if (width < 180 || height < 180) warnings.push('دقة الصورة منخفضة');
+    return warnings;
+  } catch {
+    return [];
+  }
+}
+
 function makeNameSizeKey(name?: string, size?: number): string {
   const n = String(name || '').trim().toLowerCase();
   const s = Number(size || 0);
@@ -426,8 +471,19 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
     setErrorMsg('');
     setDuplicateNotice('');
     try {
+      const qualityChecks = await Promise.all(files.map(async (file) => ({
+        file,
+        warnings: await inspectInvoiceImageQuality(file),
+      })));
+      const rejectedQuality = qualityChecks.filter((item) => item.warnings.length > 0);
+      const qualityAccepted = qualityChecks.filter((item) => item.warnings.length === 0).map((item) => item.file);
+      if (rejectedQuality.length > 0) {
+        const details = rejectedQuality.map((item) => `${item.file.name}: ${item.warnings.join('، ')}`).join(' | ');
+        setErrorMsg(`تم إيقاف ${rejectedQuality.length} صورة قبل إرسالها حتى لا يُستهلك رصيدك على نتيجة ضعيفة. أعد تصويرها بإضاءة جيدة وثبات وتركيز أوضح. ${details}`);
+      }
+      if (qualityAccepted.length === 0) return;
       const { accepted, skippedCount } = await filterNonDuplicateFiles(
-        files,
+        qualityAccepted,
         selectedFiles.map((item) => item.file)
       );
       if (skippedCount > 0) {
