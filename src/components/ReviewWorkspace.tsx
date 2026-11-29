@@ -653,7 +653,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(240px,52dvh)_minmax(0,1fr)] gap-2 overflow-hidden p-1 lg:grid-cols-12 lg:grid-rows-1 lg:gap-3">
         {/* Left Column (Sticky Image Viewer - remains fixed and visible while scrolling form fields on desktop; top fixed container on mobile) */}
         <div className="flex min-h-0 flex-col gap-2 overflow-hidden lg:col-span-7">
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div ref={imageViewerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-slate-900 px-3 py-2 text-white">
               <div className="flex items-center gap-2">
                 <ImageIcon className="w-4 h-4 text-emerald-400" />
@@ -663,7 +663,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
               </div>
               <div className="flex items-center gap-1">
                 <button
-                  onClick={() => setZoom((z) => Math.min(z + 0.25, 3))}
+                  onClick={() => setZoom((z) => Math.min(z + 0.25, 3.5))}
                   className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-300 transition"
                   title="تكبير"
                 >
@@ -684,8 +684,22 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
+                <button onClick={() => setHighContrast((value) => !value)}
+                  className={`p-1.5 rounded-lg transition ${highContrast ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}`}
+                  title="تحسين وضوح الحبر الباهت" aria-label="تحسين وضوح الحبر الباهت">
+                  <Contrast className="w-4 h-4" />
+                </button>
+                <button onClick={() => {
+                  const element = imageViewerRef.current;
+                  if (!element) return;
+                  if (document.fullscreenElement) void document.exitFullscreen();
+                  else if (element.requestFullscreen) void element.requestFullscreen();
+                }} className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-300 transition"
+                  title="ملء الشاشة" aria-label="ملء الشاشة">
+                  <Maximize2 className="w-4 h-4" />
+                </button>
                 <button
-                  onClick={() => { setZoom(1); setImageRotation(0); }}
+                  onClick={() => { setZoom(1); setImageRotation(0); setPan({ x: 0, y: 0 }); setHighContrast(false); }}
                   className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-300 transition"
                   title="إعادة ضبط"
                 >
@@ -694,7 +708,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-950 p-2 sm:p-3">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-950 p-0">
               {activeImg?.base64 ? (
                 activeImg.mimeType === 'application/pdf' ? (
                   <embed
@@ -706,9 +720,35 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   <img
                     src={`data:${activeImg.mimeType || 'image/jpeg'};base64,${activeImg.base64}`}
                     alt="معاينة الفاتورة"
-                    onClick={() => { setZoom(1); setImageLightboxOpen(true); }}
-                    style={{ transform: `rotate(${imageRotation}deg) scale(${zoom})`, transition: 'transform 0.2s ease' }}
-                    className="h-full w-full max-h-full max-w-full object-contain rounded-lg shadow-md cursor-zoom-in"
+                    onClick={() => { if (zoom <= 1) setImageLightboxOpen(true); }}
+                    onDoubleClick={() => setZoom((value) => value > 1 ? 1 : 2.5)}
+                    onPointerDown={(event) => {
+                      if (zoom <= 1) return;
+                      dragRef.current = { x: event.clientX, y: event.clientY, originX: pan.x, originY: pan.y };
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    }}
+                    onPointerMove={(event) => {
+                      if (!dragRef.current) return;
+                      setPan({
+                        x: dragRef.current.originX + event.clientX - dragRef.current.x,
+                        y: dragRef.current.originY + event.clientY - dragRef.current.y,
+                      });
+                    }}
+                    onPointerUp={() => { dragRef.current = null; }}
+                    onPointerCancel={() => { dragRef.current = null; }}
+                    onWheel={(event) => {
+                      if (!event.ctrlKey) return;
+                      event.preventDefault();
+                      setZoom((value) => Math.max(0.5, Math.min(3.5, value + (event.deltaY < 0 ? 0.15 : -0.15))));
+                    }}
+                    style={{
+                      transform: `translate3d(${pan.x}px, ${pan.y}px, 0) rotate(${imageRotation}deg) scale(${zoom})`,
+                      transformOrigin: currentInvoice.selectedPosition === 'bottom' ? 'bottom center' : currentInvoice.selectedPosition === 'top' ? 'top center' : 'center center',
+                      transition: dragRef.current ? 'none' : 'transform 0.15s ease',
+                      filter: highContrast ? 'contrast(1.55) brightness(1.08) grayscale(0.2)' : 'none',
+                      touchAction: zoom > 1 ? 'none' : 'auto',
+                    }}
+                    className={`h-full w-full max-h-full max-w-full object-contain rounded-none shadow-none ${zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'}`}
                   />
                 )
               ) : (
