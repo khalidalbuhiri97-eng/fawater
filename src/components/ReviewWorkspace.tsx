@@ -227,6 +227,9 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       const updated: InvoiceRecord = {
         ...currentInvoice,
         status: 'مكتملة',
+        needsHumanReview: false,
+        unclearFields: [],
+        auditNotes: [],
         hasImage: Boolean(activeImg?.base64 || currentInvoice.hasImage),
         updatedAt: new Date().toISOString(),
       };
@@ -314,6 +317,9 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
         const approved: InvoiceRecord = {
           ...inv,
           status: 'مكتملة',
+          needsHumanReview: false,
+          unclearFields: [],
+          auditNotes: [],
           syncStatus: 'pending',
           updatedAt: nowIso,
         };
