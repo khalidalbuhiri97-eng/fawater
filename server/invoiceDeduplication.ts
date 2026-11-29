@@ -97,6 +97,9 @@ export function findDuplicateInvoiceServer(
 
   for (const existing of existingList) {
     if (!existing || (candId && existing.id && candId === existing.id)) continue;
+    const candidatePosition = candidate?.selectedPosition ?? candidate?.extraColumnsData?.selectedPosition ?? candidate?.extra_columns_data?.selectedPosition;
+    const existingPosition = existing?.selectedPosition ?? existing?.extraColumnsData?.selectedPosition ?? existing?.extra_columns_data?.selectedPosition;
+    if (candidatePosition && existingPosition && candidatePosition !== existingPosition) continue;
 
     const exSha = getServerInvoiceSha256(existing);
     const candCombined = getServerCombinedFingerprint(candidate);
