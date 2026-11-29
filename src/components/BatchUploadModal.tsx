@@ -19,7 +19,7 @@ import {
 import { InvoiceRecord, Operation } from '../types';
 import { saveInvoiceImage } from '../services/dbService';
 import { generateUuid } from '../services/localStore';
-import { enqueueAiBackgroundBatch } from '../services/backgroundQueueClient';
+import { enqueueAiBackgroundBatch, getCurrentUserAiQuota } from '../services/backgroundQueueClient';
 import {
   getOfficialTemplate,
   getSheetSchemaByType,
@@ -108,6 +108,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   const [extracting, setExtracting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressLabel, setUploadProgressLabel] = useState('تهيئة الملفات للرفع...');
+  const [aiQuota, setAiQuota] = useState<{ monthlyLimit: number; monthlyUsed: number; remaining: number } | null>(null);
 
   // Manual mode state (persists across preview/field edits and type toggles)
   const [manualType, setManualType] = useState<'مبيعات' | 'مشتريات'>('مبيعات');
@@ -136,6 +137,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
       setErrorMsg('');
       setDuplicateNotice('');
       setManualSuccessMsg('');
+      getCurrentUserAiQuota().then(setAiQuota);
       getOfficialTemplate()
         .then((tpl) => {
           setTemplateSheets(tpl.sheets);
@@ -853,6 +855,13 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
           ) : (
             /* ==================== AI UPLOAD ==================== */
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 sm:space-y-5 pb-2">
+
+              {aiQuota && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs">
+                  <span className="font-semibold text-sky-900">رصيدك الشخصي لمعالجة الفواتير هذا الشهر</span>
+                  <span className="font-extrabold tabular-nums text-sky-950">{aiQuota.remaining} متبقية من {aiQuota.monthlyLimit}</span>
+                </div>
+              )}
 
               {/* Manual / Auto Classification Selector for AI */}
               <div className="p-2 sm:p-3 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
