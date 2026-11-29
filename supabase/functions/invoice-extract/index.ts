@@ -80,7 +80,10 @@ function auditInvoice(data: any) {
     const lineDiscount = discountType === "percent" ? base * discountValue / 100 : discountValue;
     if (Number.isFinite(lineDiscount)) calculatedLineDiscounts += lineDiscount;
 
-    if (Number.isFinite(quantity) && Number.isFinite(unitPrice) && Number.isFinite(Number(item.total))) {
+    if (item.quantity !== null && item.quantity !== undefined &&
+        item.unitPrice !== null && item.unitPrice !== undefined &&
+        item.total !== null && item.total !== undefined &&
+        Number.isFinite(quantity) && Number.isFinite(unitPrice) && Number.isFinite(Number(item.total))) {
       const tax = Number(item.tax || 0);
       const expected = base - lineDiscount + (pricesIncludeTax ? 0 : tax);
       if (Math.abs(expected - Number(item.total)) > 0.05) {
@@ -198,7 +201,7 @@ Deno.serve(async (req: Request) => {
       .eq("organization_id", organizationId)
       .eq("is_active", true)
       .limit(30);
-    const vendorContext = Array.isArray(knownSuppliers) && knownSuppliers.length
+    let vendorContext = Array.isArray(knownSuppliers) && knownSuppliers.length
       ? "مرجع الموردين السابق للمؤسسة (للمطابقة فقط، لا تنقل أي مبلغ أو تاريخ منه إلى الفاتورة الحالية): " +
         knownSuppliers.map((s: any) => [s.name, s.tax_id, s.currency, s.notes].filter(Boolean).join(" | ")).join(" ; ")
       : "";
@@ -226,6 +229,32 @@ Deno.serve(async (req: Request) => {
     let model = "gemini-2.5-flash";
     const customFields = Array.isArray(input.custom_fields) ? input.custom_fields : [];
     let extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64, "", customFields, vendorContext));
+    // Add a small, organization-scoped supplier invoice history after the first extraction.
+    // Historical amounts are context only and must never be copied into the current invoice.
+    if (extracted.issuerTaxId || extracted.issuerName) {
+      try {
+        let historyQuery = admin.from("invoices")
+          .select("invoice_date,invoice_number,subtotal,tax_amount,grand_total,currency,issuer_tax_id,issuer_name")
+          .eq("organization_id", organizationId)
+          .neq("id", invoiceId)
+          .order("invoice_date", { ascending: false })
+          .limit(5);
+        historyQuery = extracted.issuerTaxId
+          ? historyQuery.eq("issuer_tax_id", extracted.issuerTaxId)
+          : historyQuery.eq("issuer_name", extracted.issuerName);
+        const { data: priorVendorInvoices, error: historyError } = await historyQuery;
+        if (!historyError && Array.isArray(priorVendorInvoices) && priorVendorInvoices.length) {
+          vendorContext += " سجل فواتير سابقة للمورد نفسه (للمقارنة فقط، لا تستخدم مبالغها كقيم للفاتورة الحالية): " +
+            priorVendorInvoices.map((row: any) =>
+              [row.invoice_date, row.invoice_number, row.currency, row.subtotal, row.tax_amount, row.grand_total]
+                .map((value) => value ?? "").join(" | ")
+            ).join(" ; ");
+        }
+      } catch (historyError) {
+        console.warn("Supplier invoice history lookup skipped:", historyError);
+      }
+    }
+
     if (extracted.needs_human_review) {
       model = "gemini-2.5-pro";
       try {
