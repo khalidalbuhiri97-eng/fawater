@@ -152,7 +152,7 @@ Deno.serve(async (req: Request) => {
     }
     const { data: membership } = await admin.from("organization_members").select("id").eq("organization_id", organizationId).eq("user_id", actorId).eq("status", "active").maybeSingle();
     if (!membership) return json({ error: "You are not an active member of this organization" }, 403);
-    const { data: invoice } = await admin.from("invoices").select("id,organization_id").eq("id", invoiceId).eq("organization_id", organizationId).maybeSingle();
+    const { data: invoice } = await admin.from("invoices").select("id,organization_id,custom_fields_values").eq("id", invoiceId).eq("organization_id", organizationId).maybeSingle();
     if (!invoice) return json({ error: "Invoice not found" }, 404);
     const { data: file, error: fileError } = await admin.storage.from("invoice-images").download(storagePath);
     if (fileError || !file) return json({ error: "Invoice image not found" }, 404);
@@ -212,6 +212,11 @@ Deno.serve(async (req: Request) => {
       discount: extracted.discount,
       grand_total: extracted.grandTotal,
       notes: extracted.notes || "",
+      custom_fields_values: {
+        ...(invoice.custom_fields_values || {}),
+        ...(extracted.customFieldsExtracted && typeof extracted.customFieldsExtracted === "object" ? extracted.customFieldsExtracted : {}),
+        ...(extracted.paymentMethod ? { __official_payment_method: extracted.paymentMethod } : {}),
+      },
       overall_confidence: extracted.overall_confidence,
       field_confidence: extracted.field_confidence || {},
       needs_human_review: extracted.needs_human_review,
