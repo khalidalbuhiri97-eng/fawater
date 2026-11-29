@@ -262,6 +262,13 @@ export class ServerBatchQueueManager {
           tax_amount: invoice.taxAmount ?? null,
           tax_rate: invoice.taxRate ?? null,
           discount: invoice.discount ?? null,
+          prices_include_tax: invoice.pricesIncludeTax ?? false,
+          additional_fees: invoice.additionalFees || [],
+          additional_fees_total: invoice.additionalFeesTotal ?? 0,
+          line_discount_total: invoice.lineDiscountTotal ?? 0,
+          needs_human_review: invoice.needsHumanReview ?? false,
+          audit_notes: invoice.auditNotes || [],
+          unclear_fields: invoice.unclearFields || [],
           grand_total: invoice.grandTotal ?? null,
           cash_sales: invoice.cashSales ?? null,
           network_sales: invoice.networkSales ?? null,
@@ -289,7 +296,10 @@ export class ServerBatchQueueManager {
           id: it.id && UUID_REGEX.test(it.id) ? it.id : undefined,
           invoice_id: invoice.id,
           name: it.name || '',
-          code: it.code || null,
+          code: it.code || it.sku || null,
+          sku: it.sku || it.code || null,
+          discount_percent: it.discountPercent ?? null,
+          discount_type: it.discountType || (it.discountPercent != null ? 'percent' : 'amount'),
           quantity: it.quantity ?? null,
           unit: it.unit || null,
           unit_price: it.unitPrice ?? null,
@@ -1237,6 +1247,49 @@ export class ServerBatchQueueManager {
             manualDocumentType: item.manualDocumentType,
           });
 
+          if (ext.multi_invoice_check?.requires_user_selection) {
+            const doneIso = new Date().toISOString();
+            const imageSha256 = crypto.createHash('sha256')
+              .update(Buffer.from(stripDataUrlPrefix(base64), 'base64'))
+              .digest('hex');
+            const selectionRecord = {
+              ...(item.invoiceRecord || {}),
+              id: item.invoiceId,
+              organizationId: batch.organizationId,
+              entryMethod: 'ai',
+              status: 'تحتاج مراجعة',
+              processingStatus: 'completed' as TaskProcessingStatus,
+              multiInvoiceCheck: ext.multi_invoice_check,
+              selectedPosition: undefined,
+              needsHumanReview: true,
+              items: [],
+              extraColumnsData: {
+                ...(item.invoiceRecord?.extraColumnsData || {}),
+                imageSha256,
+                multiInvoiceCheck: ext.multi_invoice_check,
+              },
+              errorMessage: undefined,
+              updatedAt: doneIso,
+            };
+            const dbSave = await this.upsertOrganizationAndInvoiceToSupabase({
+              organization: {
+                id: batch.organizationId,
+                name: batch.organizationName,
+                activityType: batch.activityType,
+                excelFileName: batch.excelFileName,
+                customFields: batch.customFields,
+              },
+              invoice: selectionRecord,
+            });
+            selectionRecord.syncStatus = dbSave.ok ? 'synced' : 'pending';
+            item.status = 'completed';
+            item.errorMessage = undefined;
+            item.invoiceRecord = selectionRecord;
+            item.updatedAt = doneIso;
+            batch.supabaseSynced = batch.supabaseSynced && dbSave.ok;
+            if (!dbSave.ok && !batch.supabaseWarning) batch.supabaseWarning = dbSave.warning;
+            batch.updatedAt = doneIso;
+          } else {
           const classifiedType =
             item.manualDocumentType === 'مبيعات' || item.manualDocumentType === 'مشتريات'
               ? item.manualDocumentType
@@ -1262,6 +1315,22 @@ export class ServerBatchQueueManager {
             taxAmount: toOptionalNum(ext.taxAmount),
             taxRate: toOptionalNum(ext.taxRate),
             discount: toOptionalNum(ext.discount),
+            pricesIncludeTax: ext.pricesIncludeTax === true,
+            additionalFees: Array.isArray(ext.additionalFees) ? ext.additionalFees : [],
+            additionalFeesTotal: toOptionalNum(ext.additionalFeesTotal) ?? 0,
+            lineDiscountTotal: toOptionalNum(ext.lineDiscountTotal) ?? 0,
+            needsHumanReview: Boolean(ext.needsHumanReview),
+            auditNotes: Array.isArray(ext.auditNotes) ? ext.auditNotes : [],
+            unclearFields: Array.isArray(ext.unclearFields) ? ext.unclearFields : [],
+            imageSha256: ext.image_sha256,
+            invoiceDataFingerprint: ext.invoice_data_fingerprint,
+            combinedFingerprint: ext.fingerprint,
+            extraColumnsData: {
+              ...(item.invoiceRecord?.extraColumnsData || {}),
+              ...(ext.image_sha256 ? { imageSha256: ext.image_sha256 } : {}),
+              ...(ext.invoice_data_fingerprint ? { invoiceDataFingerprint: ext.invoice_data_fingerprint } : {}),
+              ...(ext.fingerprint ? { combinedFingerprint: ext.fingerprint } : {}),
+            },
             grandTotal: toOptionalNum(ext.grandTotal),
             cashSales: toOptionalNum(ext.cashSales),
             networkSales: toOptionalNum(ext.networkSales),
@@ -1270,7 +1339,10 @@ export class ServerBatchQueueManager {
               ? ext.items.map((it: any) => ({
                   id: it?.id && UUID_REGEX.test(it.id) ? it.id : crypto.randomUUID(),
                   name: String(it?.name || ''),
-                  code: it?.code ? String(it.code) : undefined,
+                  code: it?.code ? String(it.code) : (it?.sku ? String(it.sku) : undefined),
+                  sku: it?.sku ? String(it.sku) : (it?.code ? String(it.code) : undefined),
+                  discountPercent: toOptionalNum(it?.discountPercent),
+                  discountType: it?.discountType === 'percent' ? 'percent' : 'amount',
                   quantity: toOptionalNum(it?.quantity),
                   unit: it?.unit ? String(it.unit) : undefined,
                   unitPrice: toOptionalNum(it?.unitPrice),
@@ -1347,6 +1419,7 @@ export class ServerBatchQueueManager {
           batch.supabaseSynced = batch.supabaseSynced && dbSave.ok;
           if (!dbSave.ok && !batch.supabaseWarning) batch.supabaseWarning = dbSave.warning;
           batch.updatedAt = doneIso;
+          }
         } catch (err: any) {
           // Single-invoice failure NEVER stops the rest of the batch
           const failIso = new Date().toISOString();

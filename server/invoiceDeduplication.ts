@@ -66,8 +66,18 @@ function amountsEqual(a: number | null, b: number | null): boolean {
 }
 
 export function getServerInvoiceSha256(inv: any): string {
-  const sha = inv?.extraColumnsData?.imageSha256 ?? inv?.extra_columns_data?.imageSha256;
+  const sha = inv?.imageSha256 ?? inv?.extraColumnsData?.imageSha256 ?? inv?.extra_columns_data?.imageSha256;
   return typeof sha === 'string' && sha.trim() ? sha.trim().toLowerCase() : '';
+}
+
+function getServerCombinedFingerprint(inv: any): string {
+  const value = inv?.combinedFingerprint ?? inv?.extraColumnsData?.combinedFingerprint ?? inv?.extra_columns_data?.combinedFingerprint;
+  return typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : '';
+}
+
+function getServerInvoiceDataFingerprint(inv: any): string {
+  const value = inv?.invoiceDataFingerprint ?? inv?.extraColumnsData?.invoiceDataFingerprint ?? inv?.extra_columns_data?.invoiceDataFingerprint;
+  return typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : '';
 }
 
 export function findDuplicateInvoiceServer(
@@ -87,9 +97,18 @@ export function findDuplicateInvoiceServer(
 
   for (const existing of existingList) {
     if (!existing || (candId && existing.id && candId === existing.id)) continue;
+    const candidatePosition = candidate?.selectedPosition ?? candidate?.extraColumnsData?.selectedPosition ?? candidate?.extra_columns_data?.selectedPosition;
+    const existingPosition = existing?.selectedPosition ?? existing?.extraColumnsData?.selectedPosition ?? existing?.extra_columns_data?.selectedPosition;
+    if (candidatePosition && existingPosition && candidatePosition !== existingPosition) continue;
 
     const exSha = getServerInvoiceSha256(existing);
-    if (candSha && exSha && candSha === exSha) {
+    const candCombined = getServerCombinedFingerprint(candidate);
+    const exCombined = getServerCombinedFingerprint(existing);
+    const candData = getServerInvoiceDataFingerprint(candidate);
+    const exData = getServerInvoiceDataFingerprint(existing);
+    if ((candSha && exSha && candSha === exSha) ||
+        (candCombined && exCombined && candCombined === exCombined) ||
+        (candData && exData && candData === exData)) {
       return {
         isDuplicate: true,
         matchedInvoice: existing,

@@ -73,8 +73,18 @@ function amountsEqual(a: number | null, b: number | null): boolean {
 }
 
 export function getInvoiceSha256(inv: Partial<InvoiceRecord> | any): string {
-  const sha = inv?.extraColumnsData?.imageSha256 ?? inv?.extra_columns_data?.imageSha256;
+  const sha = inv?.imageSha256 ?? inv?.extraColumnsData?.imageSha256 ?? inv?.extra_columns_data?.imageSha256;
   return typeof sha === 'string' && sha.trim() ? sha.trim().toLowerCase() : '';
+}
+
+export function getInvoiceCombinedFingerprint(inv: Partial<InvoiceRecord> | any): string {
+  const value = inv?.combinedFingerprint ?? inv?.extraColumnsData?.combinedFingerprint ?? inv?.extra_columns_data?.combinedFingerprint;
+  return typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : '';
+}
+
+export function getInvoiceDataFingerprint(inv: Partial<InvoiceRecord> | any): string {
+  const value = inv?.invoiceDataFingerprint ?? inv?.extraColumnsData?.invoiceDataFingerprint ?? inv?.extra_columns_data?.invoiceDataFingerprint;
+  return typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : '';
 }
 
 /**
@@ -96,9 +106,17 @@ export function findDuplicateInvoice<T extends Partial<InvoiceRecord> & { id?: s
 
   for (const existing of existingList) {
     if (!existing || (candidate.id && existing.id && candidate.id === existing.id)) continue;
+    if (candidate.selectedPosition && existing.selectedPosition &&
+        candidate.selectedPosition !== existing.selectedPosition) continue;
 
     const exSha = getInvoiceSha256(existing);
-    if (candSha && exSha && candSha === exSha) {
+    const candCombined = getInvoiceCombinedFingerprint(candidate);
+    const exCombined = getInvoiceCombinedFingerprint(existing);
+    const candDataFingerprint = getInvoiceDataFingerprint(candidate);
+    const exDataFingerprint = getInvoiceDataFingerprint(existing);
+    if ((candSha && exSha && candSha === exSha) ||
+        (candCombined && exCombined && candCombined === exCombined) ||
+        (candDataFingerprint && exDataFingerprint && candDataFingerprint === exDataFingerprint)) {
       return {
         isDuplicate: true,
         matchedInvoice: existing,

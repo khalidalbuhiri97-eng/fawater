@@ -29,6 +29,9 @@ export interface InvoiceItem {
   unit?: string;
   unitPrice?: number;
   discount?: number;
+  discountPercent?: number;
+  discountType?: 'amount' | 'percent';
+  sku?: string;
   tax?: number;
   total?: number;
 }
@@ -61,6 +64,10 @@ export interface InvoiceRecord {
   taxAmount?: number;
   taxRate?: number;
   discount?: number;
+  pricesIncludeTax?: boolean;
+  additionalFees?: Array<{ name: string; amount?: number; tax?: number; total?: number }>;
+  additionalFeesTotal?: number;
+  lineDiscountTotal?: number;
   grandTotal?: number;
   notes: string;
   items: InvoiceItem[];
@@ -74,6 +81,14 @@ export interface InvoiceRecord {
   imageMimeType?: string;
   imageFileName?: string;
   imageFileSize?: number;
+  selectedPosition?: 'top' | 'bottom';
+  multiInvoiceCheck?: { detected_count: number; requires_user_selection: boolean; selected_position: 'top' | 'bottom' | null; candidates: Array<{ position: 'top' | 'bottom'; issuerName: string; invoiceNumber: string; grandTotal: number | null; confidence: number }> };
+  needsHumanReview?: boolean;
+  auditNotes?: string[];
+  unclearFields?: string[];
+  imageSha256?: string;
+  invoiceDataFingerprint?: string;
+  combinedFingerprint?: string;
   errorMessage?: string;
   classificationReason?: string;
   syncStatus?: SyncStatus;

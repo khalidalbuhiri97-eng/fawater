@@ -370,6 +370,7 @@ export async function generateOfficialExcelOnServer(params: {
     ['قبل الضريبة', 'شامل الضريبة']
   );
   const purTotalCol = findColumnByKeywords(purchasesSheetInfo.columns, ['شامل الضريبة', 'الإجمالي']);
+  const purFeesCol = findColumnByKeywords(purchasesSheetInfo.columns, ['الرسوم الإضافية', 'رسوم إضافية']);
   const purBalCol = findColumnByKeywords(purchasesSheetInfo.columns, ['الرصيد']);
 
   const seenIds = new Set<string>(params.alreadyExportedIds || []);
@@ -496,20 +497,17 @@ export async function generateOfficialExcelOnServer(params: {
         row.getCell(purTaxCol.colNumber).value = Number(inv.taxAmount);
       }
       if (purTotalCol) {
-        if (
-          (inv.subtotal !== undefined && inv.subtotal !== null) ||
-          (inv.taxAmount !== undefined && inv.taxAmount !== null)
-        ) {
-          const cCol = purSubtotalCol?.colLetter || 'C';
-          const dCol = purTaxCol?.colLetter || 'D';
-          const calcResult = Number(inv.subtotal ?? 0) + Number(inv.taxAmount ?? 0);
-          row.getCell(purTotalCol.colNumber).value = {
-            formula: `${cCol}${nextPurchasesRow}+${dCol}${nextPurchasesRow}`,
-            result: calcResult,
-          };
-        } else if (inv.grandTotal !== undefined && inv.grandTotal !== null) {
-          row.getCell(purTotalCol.colNumber).value = Number(inv.grandTotal);
-        }
+        const computedTotal = Number(inv.subtotal ?? 0) +
+          (inv.pricesIncludeTax ? 0 : Number(inv.taxAmount ?? 0)) -
+          Number(inv.discount ?? 0) + Number(inv.additionalFeesTotal ?? 0);
+        const grossTotal = inv.grandTotal !== undefined && inv.grandTotal !== null
+          ? Number(inv.grandTotal)
+          : ((inv.subtotal !== undefined && inv.subtotal !== null) ||
+             (inv.taxAmount !== undefined && inv.taxAmount !== null) ? computedTotal : undefined);
+        if (grossTotal !== undefined) row.getCell(purTotalCol.colNumber).value = grossTotal;
+      }
+      if (purFeesCol && inv.additionalFeesTotal !== undefined && inv.additionalFeesTotal !== null) {
+        row.getCell(purFeesCol.colNumber).value = Number(inv.additionalFeesTotal);
       }
       if (purBalCol && inv.balance !== undefined && inv.balance !== null) {
         row.getCell(purBalCol.colNumber).value = Number(inv.balance);

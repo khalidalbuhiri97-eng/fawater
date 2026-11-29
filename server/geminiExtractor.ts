@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { createHash } from 'node:crypto';
 import { getSupabaseAdmin } from './supabaseAdmin.js';
 
 // Use Gemini 3.5 Flash-Lite by default; allow an explicit valid server-side override.
@@ -143,6 +144,7 @@ export interface ExtractInvoiceInput {
   organizationName?: string;
   activityType?: string;
   manualDocumentType?: string;
+  selectedPosition?: 'top' | 'bottom' | null;
 }
 
 export interface ExtractedInvoiceData {
@@ -161,12 +163,24 @@ export interface ExtractedInvoiceData {
   taxAmount: number | null;
   taxRate: number | null;
   discount: number | null;
+  pricesIncludeTax?: boolean;
+  additionalFees?: Array<{ name: string; amount?: number | null; tax?: number | null; total?: number | null }>;
+  additionalFeesTotal?: number;
+  lineDiscountTotal?: number;
   grandTotal: number | null;
   cashSales: number | null;
   networkSales: number | null;
   notes: string;
   items: any[];
   customFieldsExtracted: Record<string, any>;
+  multi_invoice_check?: { detected_count: number; requires_user_selection: boolean; selected_position: 'top' | 'bottom' | null; candidates: Array<{ position: 'top' | 'bottom'; issuerName: string; invoiceNumber: string; grandTotal: number | null; confidence: number }> };
+  image_sha256?: string;
+  invoice_data_fingerprint?: string;
+  fingerprint?: string;
+  needsHumanReview?: boolean;
+  auditNotes?: string[];
+  unclearFields?: string[];
+  math_audit?: { issues: string[] };
 }
 
 export class ExtractionValidationError extends Error {
@@ -191,6 +205,7 @@ export async function extractInvoiceWithGemini(
     activityType,
     invoiceId,
     manualDocumentType,
+    selectedPosition,
   } = input;
 
   const normalizedManualType = normalizeDocumentType(manualDocumentType);
@@ -258,12 +273,16 @@ export async function extractInvoiceWithGemini(
     const prompt = `استخرج بيانات المستند المرفق كـ JSON فقط، دون شرح.
 السياق: ${organizationName || 'مؤسسة'}؛ النشاط: ${activityType || 'تجاري'}.
 ${typeInstruction}
-قاعدة إلزامية لتراكب الفواتير: إذا ظهرت في الصورة فاتورة فوق أخرى أو أكثر من إيصال متراكب (ورق فوق ورق): اعتمد واستخرج بيانات الفاتورة العليا الظاهرة في المقدمة فقط، واترك الفاتورة السفلية أو الخلفية تماماً ولا تأخذ منها أي رقم أو تاريخ أو اسم أو ضريبة أو إجمالي.
-المفاتيح:
+فحص تعدد الفواتير إلزامي قبل الاستخراج: افحص كامل الصورة بحثاً عن فاتورتين منفصلتين أو إيصالين مستقلين في موضعين رأسيين (علوي وسفلي). لا تعتبر تكرار النص داخل فاتورة واحدة فاتورة ثانية.
+أعد أولاً multi_invoice_check بالشكل {detected_count:number, requires_user_selection:boolean, selected_position:"top"|"bottom"|null, candidates:[{position:"top"|"bottom",issuerName,invoiceNumber,grandTotal,confidence}]}.
+إذا اكتشفت فاتورتين ولم يرسل selectedPosition، لا تدمج بياناتهما ولا تستخرج فاتورة افتراضية؛ أعد المرشحين فقط مع requires_user_selection=true.
+${selectedPosition ? `اختيار المستخدم: ${selectedPosition === 'top' ? 'الفاتورة العليا (top)' : 'الفاتورة السفلية (bottom)'}. استخرج هذه الفاتورة وحدها وتجاهل الأخرى.` : 'لم يحدد المستخدم فاتورة بعد؛ لا تدمج بيانات فاتورتين.'}
+لا تستخدم أي رقم أو تاريخ أو مبلغ من الجزء الآخر.
+المفاتيح عند وجود اختيار أو فاتورة واحدة:
 documentType, classificationReason, invoiceNumber, invoiceDate(YYYY-MM-DD), day(عربي),
 issuerName, paymentMethod, clientName, issuerTaxId, clientTaxId, currency,
-subtotal, taxAmount, taxRate, discount, grandTotal, cashSales, networkSales,
-notes, items[{name,code,quantity,unit,unitPrice,discount,tax,total}],
+subtotal, taxAmount, taxRate, discount, pricesIncludeTax, additionalFees[{name,amount,tax,total}], grandTotal, cashSales, networkSales,
+notes, items[{name,code,sku,quantity,unit,unitPrice,discount,discountPercent,discountType,tax,total}],
 customFieldsExtracted.
 الحقول غير المقروءة أو غير الموجودة = null، وitems = [] عند عدم وجود أصناف.
 لا تخمّن أي قيمة أو تاريخ؛ لا تفترض نسبة ضريبة. استخرج cashSales وnetworkSales فقط إذا ظهرتا منفصلتين صراحة.
@@ -349,6 +368,31 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
       }
     }
 
+    const rawCheck = parsedData.multi_invoice_check || parsedData.multiInvoiceCheck || {};
+    const candidates = Array.isArray(rawCheck.candidates) ? rawCheck.candidates
+      .filter((candidate: any) => candidate && (candidate.position === 'top' || candidate.position === 'bottom'))
+      .map((candidate: any) => ({
+        position: candidate.position,
+        issuerName: candidate.issuerName ? String(candidate.issuerName).trim() : '',
+        invoiceNumber: candidate.invoiceNumber ? String(candidate.invoiceNumber).trim() : '',
+        grandTotal: toOptionalNumber(candidate.grandTotal),
+        confidence: Math.max(0, Math.min(1, Number(candidate.confidence ?? 0))),
+      })) : [];
+    const detectedCount = Math.max(
+      Number(rawCheck.detected_count ?? rawCheck.detectedCount ?? (selectedPosition ? 2 : Math.max(candidates.length, 1))) || 0,
+      candidates.length,
+      selectedPosition ? 2 : 1
+    );
+    const multiInvoiceCheck = {
+      detected_count: detectedCount,
+      requires_user_selection: detectedCount > 1 && !selectedPosition,
+      selected_position: selectedPosition || null,
+      candidates,
+    };
+    if (multiInvoiceCheck.requires_user_selection) {
+      return { multi_invoice_check: multiInvoiceCheck } as ExtractedInvoiceData;
+    }
+
     const sanitized: ExtractedInvoiceData = {
       documentType: hasManualClassification
         ? normalizedManualType
@@ -373,6 +417,15 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
       taxAmount: toOptionalNumber(parsedData.taxAmount),
       taxRate: toOptionalNumber(parsedData.taxRate),
       discount: toOptionalNumber(parsedData.discount),
+      pricesIncludeTax: parsedData.pricesIncludeTax === true,
+      additionalFees: Array.isArray(parsedData.additionalFees) ? parsedData.additionalFees.map((fee: any) => ({
+        name: String(fee?.name || ''),
+        amount: toOptionalNumber(fee?.amount),
+        tax: toOptionalNumber(fee?.tax),
+        total: toOptionalNumber(fee?.total),
+      })) : [],
+      additionalFeesTotal: 0,
+      lineDiscountTotal: 0,
       grandTotal: toOptionalNumber(parsedData.grandTotal),
       cashSales: toOptionalNumber(parsedData.cashSales),
       networkSales: toOptionalNumber(parsedData.networkSales),
@@ -383,6 +436,81 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
           ? parsedData.customFieldsExtracted
           : {},
     };
+
+    const auditIssues: string[] = [];
+    const unclearFields = new Set<string>(Array.isArray(parsedData.unclear_fields) ? parsedData.unclear_fields.map(String) : []);
+    let lineDiscountTotal = 0;
+    for (let index = 0; index < sanitized.items.length; index++) {
+      const item = sanitized.items[index] || {};
+      const quantity = toOptionalNumber(item.quantity);
+      const unitPrice = toOptionalNumber(item.unitPrice);
+      const base = quantity !== null && unitPrice !== null ? quantity * unitPrice : null;
+      const discountType = item.discountType === 'percent' ? 'percent' : 'amount';
+      const discountValue = toOptionalNumber(item.discountPercent ?? item.discount) ?? 0;
+      const lineDiscount = base === null ? 0 : (discountType === 'percent' ? base * discountValue / 100 : discountValue);
+      lineDiscountTotal += lineDiscount;
+      if (discountType === 'percent' && (discountValue < 0 || discountValue > 100)) {
+        auditIssues.push(`الصنف ${index + 1}: نسبة الخصم غير صالحة.`);
+        unclearFields.add(`items[${index}].discountPercent`);
+      }
+      const itemTotal = toOptionalNumber(item.total);
+      if (base !== null && itemTotal !== null) {
+        const tax = toOptionalNumber(item.tax) ?? 0;
+        const expected = base - lineDiscount + (sanitized.pricesIncludeTax ? 0 : tax);
+        if (Math.abs(expected - itemTotal) > 0.05) {
+          auditIssues.push(`الصنف ${index + 1}: إجمالي الصنف لا يطابق تفاصيله.`);
+          unclearFields.add(`items[${index}].total`);
+        }
+      }
+    }
+    sanitized.additionalFeesTotal = (sanitized.additionalFees || []).reduce((sum, fee) => {
+      if (fee.total !== null && fee.total !== undefined) return sum + Number(fee.total);
+      return sum + Number(fee.amount || 0) + (sanitized.pricesIncludeTax ? 0 : Number(fee.tax || 0));
+    }, 0);
+    sanitized.lineDiscountTotal = lineDiscountTotal;
+    if (sanitized.subtotal !== null && sanitized.grandTotal !== null) {
+      const expected = sanitized.subtotal + (sanitized.pricesIncludeTax ? 0 : (sanitized.taxAmount || 0)) -
+        (sanitized.discount || 0) + sanitized.additionalFeesTotal;
+      if (Math.abs(expected - sanitized.grandTotal) > 0.05) {
+        auditIssues.push('الإجمالي النهائي لا يطابق المجموع والضريبة والخصم والرسوم؛ يرجى التحقق يدوياً.');
+        unclearFields.add('grandTotal');
+      }
+    }
+    sanitized.auditNotes = auditIssues;
+    sanitized.unclearFields = [...unclearFields];
+    sanitized.math_audit = { issues: auditIssues };
+    sanitized.needsHumanReview = auditIssues.length > 0 || unclearFields.size > 0 ||
+      Number(parsedData.overall_confidence ?? 1) < 0.85;
+
+    const imageSha256 = createHash('sha256').update(Buffer.from(cleanBase64, 'base64')).digest('hex');
+    const invoiceIdentity = [
+      sanitized.issuerTaxId,
+      sanitized.issuerName.toLocaleLowerCase('en'),
+      sanitized.invoiceNumber.toLocaleLowerCase('en'),
+      sanitized.invoiceDate,
+      sanitized.clientTaxId,
+      sanitized.currency.toLocaleUpperCase('en'),
+      sanitized.grandTotal === null ? '' : Number(sanitized.grandTotal).toFixed(2),
+    ].map((value) => String(value ?? '').trim().replace(/\s+/g, ' ')).join('|');
+    const hasStableIdentity = Boolean(
+      sanitized.invoiceNumber || sanitized.issuerTaxId ||
+      (sanitized.issuerName && sanitized.invoiceDate && sanitized.grandTotal !== null)
+    );
+    const invoiceDataFingerprint = hasStableIdentity
+      ? createHash('sha256').update(invoiceIdentity).digest('hex')
+      : '';
+    const combinedFingerprint = createHash('sha256')
+      .update(imageSha256 + '|' + invoiceDataFingerprint + '|' + (selectedPosition || 'single'))
+      .digest('hex');
+    sanitized.multi_invoice_check = {
+      detected_count: detectedCount || 1,
+      requires_user_selection: false,
+      selected_position: selectedPosition || null,
+      candidates,
+    };
+    sanitized.image_sha256 = imageSha256;
+    sanitized.invoice_data_fingerprint = invoiceDataFingerprint;
+    sanitized.fingerprint = combinedFingerprint;
 
     await logAiExtraction({
       invoiceId,
