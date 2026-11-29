@@ -227,7 +227,7 @@ Deno.serve(async (req: Request) => {
       p_user_id: actorId, p_fingerprint: fingerprint, p_model_name: model,
     });
     if (completeError) throw completeError;
-    return json({ success: true, data: extracted, quota: completion });
+    return json({ success: true, data: extracted, quota: completion, fingerprint });
   } catch (error) {
     if (fingerprint) await admin.rpc("refund_user_ai_quota", { p_user_id: actorId, p_fingerprint: fingerprint });
     console.error("invoice-extract:", error);
