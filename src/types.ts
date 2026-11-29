@@ -77,6 +77,7 @@ export interface InvoiceRecord {
   errorMessage?: string;
   classificationReason?: string;
   overallConfidence?: number;
+  fieldConfidence?: Record<string, number>;
   needsHumanReview?: boolean;
   auditNotes?: string[];
   unclearFields?: string[];
