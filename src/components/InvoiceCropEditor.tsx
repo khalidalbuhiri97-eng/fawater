@@ -60,11 +60,12 @@ export const InvoiceCropEditor: React.FC<InvoiceCropEditorProps> = ({ file, onAp
       const sw = Math.max(1, Math.round(image.naturalWidth * box.width / 100));
       const sh = Math.max(1, Math.round(image.naturalHeight * box.height / 100));
       const canvas = document.createElement('canvas');
-      canvas.width = sw;
-      canvas.height = sh;
+      const outputScale = Math.min(1, 5000 / Math.max(sw, sh));
+      canvas.width = Math.max(1, Math.round(sw * outputScale));
+      canvas.height = Math.max(1, Math.round(sh * outputScale));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('المتصفح لا يدعم معالجة الصورة.');
-      context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+      context.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob((value) => value ? resolve(value) : reject(new Error('فشل إنشاء الصورة المقصوصة.')), 'image/jpeg', 0.94)
       );
@@ -86,7 +87,7 @@ export const InvoiceCropEditor: React.FC<InvoiceCropEditorProps> = ({ file, onAp
         </div>
         <div className="grid min-h-0 gap-4 overflow-y-auto p-3 sm:grid-cols-2 sm:p-4">
           <div className="space-y-2">
-            <div className="text-xs font-bold text-slate-700">الصورة الأصلية — اسحب حدود الاقتصاص ذهنياً عبر ضبط النسب</div>
+            <div className="text-xs font-bold text-slate-700">الصورة الأصلية — اضبط حدود الورقة من عناصر التحكم</div>
             <div className="relative mx-auto max-h-[48dvh] w-full overflow-hidden rounded-xl bg-slate-900" style={{ aspectRatio: imageSize ? `${imageSize.width} / ${imageSize.height}` : '3 / 4' }}>
               {imageUrl && <img src={imageUrl} alt="الفاتورة الأصلية" onLoad={(event) => setImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} className="h-full w-full object-fill"/>}
               <div className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/10 shadow-[0_0_0_999px_rgba(2,6,23,0.48)]" style={{ left: `${box.x}%`, top: `${box.y}%`, width: `${box.width}%`, height: `${box.height}%` }}/>
