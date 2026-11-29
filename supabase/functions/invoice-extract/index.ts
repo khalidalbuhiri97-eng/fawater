@@ -110,21 +110,30 @@ Deno.serve(async (req: Request) => {
   if (!supabaseUrl || !anonKey || !serviceKey || !geminiKey) return json({ error: "Server secrets are not configured" }, 503);
   const authHeader = req.headers.get("Authorization") || "";
   if (!authHeader.startsWith("Bearer ")) return json({ error: "Authentication required" }, 401);
-  const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
-  const { data: authData, error: authError } = await userClient.auth.getUser();
-  if (authError || !authData.user) return json({ error: "Invalid session" }, 401);
 
   let fingerprint = "";
   const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   try {
     const input = await req.json();
+    const bearer = authHeader.slice(7);
+    let actorId = "";
+    if (bearer === serviceKey) {
+      // Trusted server worker path. The service key is never sent to browsers.
+      actorId = String(input.user_id || "");
+    } else {
+      const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
+      const { data: authData, error: authError } = await userClient.auth.getUser();
+      if (authError || !authData.user) return json({ error: "Invalid session" }, 401);
+      actorId = actorId;
+    }
+    if (!/^[0-9a-f-]{36}$/i.test(actorId)) return json({ error: "Invalid user identity" }, 400);
     const invoiceId = String(input.invoice_id || "");
     const organizationId = String(input.organization_id || "");
     const storagePath = String(input.storage_path || "");
     if (!/^[0-9a-f-]{36}$/i.test(invoiceId) || !/^[0-9a-f-]{36}$/i.test(organizationId) || !storagePath.startsWith(`${organizationId}/${invoiceId}/`)) {
       return json({ error: "Invalid invoice, organization or storage path" }, 400);
     }
-    const { data: membership } = await admin.from("organization_members").select("id").eq("organization_id", organizationId).eq("user_id", authData.user.id).eq("status", "active").maybeSingle();
+    const { data: membership } = await admin.from("organization_members").select("id").eq("organization_id", organizationId).eq("user_id", actorId).eq("status", "active").maybeSingle();
     if (!membership) return json({ error: "You are not an active member of this organization" }, 403);
     const { data: invoice } = await admin.from("invoices").select("id,organization_id").eq("id", invoiceId).eq("organization_id", organizationId).maybeSingle();
     if (!invoice) return json({ error: "Invoice not found" }, 404);
@@ -140,7 +149,7 @@ Deno.serve(async (req: Request) => {
     }
     const base64 = btoa(binary);
     const { data: reservation, error: reserveError } = await admin.rpc("reserve_user_ai_quota", {
-      p_user_id: authData.user.id, p_invoice_id: invoiceId, p_fingerprint: fingerprint,
+      p_user_id: actorId, p_invoice_id: invoiceId, p_fingerprint: fingerprint,
     });
     if (reserveError) throw reserveError;
     if (!reservation?.allowed) {
@@ -198,12 +207,12 @@ Deno.serve(async (req: Request) => {
       extracted_data: extracted, processing_time_ms: null,
     });
     const { data: completion, error: completeError } = await admin.rpc("complete_user_ai_quota", {
-      p_user_id: authData.user.id, p_fingerprint: fingerprint, p_model_name: model,
+      p_user_id: actorId, p_fingerprint: fingerprint, p_model_name: model,
     });
     if (completeError) throw completeError;
     return json({ success: true, data: extracted, quota: completion });
   } catch (error) {
-    if (fingerprint) await admin.rpc("refund_user_ai_quota", { p_user_id: authData.user.id, p_fingerprint: fingerprint });
+    if (fingerprint) await admin.rpc("refund_user_ai_quota", { p_user_id: actorId, p_fingerprint: fingerprint });
     console.error("invoice-extract:", error);
     return json({ error: error instanceof Error ? error.message : "Invoice extraction failed" }, 500);
   }
