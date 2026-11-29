@@ -93,6 +93,13 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
+    if (currentInvoice?.selectedPosition) {
+      setZoom(1.65);
+      setPan({ x: 0, y: 0 });
+    }
+  }, [currentInvoice?.id, currentInvoice?.selectedPosition]);
+
+  useEffect(() => {
     let cancelled = false;
     async function loadImages() {
       const updates: Record<string, { base64: string; mimeType: string }> = {};
@@ -213,6 +220,59 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       [field]: value,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleCreateOtherInvoiceRecord = () => {
+    if (!currentInvoice.selectedPosition || Number(currentInvoice.multiInvoiceCheck?.detected_count || 0) < 2) return;
+    const otherPosition: 'top' | 'bottom' = currentInvoice.selectedPosition === 'top' ? 'bottom' : 'top';
+    const now = new Date().toISOString();
+    const newId = generateUuid();
+    const multiInvoiceCheck = {
+      ...(currentInvoice.multiInvoiceCheck as NonNullable<InvoiceRecord['multiInvoiceCheck']>),
+      requires_user_selection: true,
+      selected_position: null,
+    };
+    const separateRecord: InvoiceRecord = {
+      ...currentInvoice,
+      id: newId,
+      invoiceNumber: '',
+      invoiceDate: '',
+      documentType: 'يحتاج تحديد النوع',
+      issuerName: '',
+      clientName: '',
+      issuerTaxId: '',
+      clientTaxId: '',
+      currency: '',
+      subtotal: undefined,
+      taxAmount: undefined,
+      taxRate: undefined,
+      discount: undefined,
+      grandTotal: undefined,
+      cashSales: undefined,
+      networkSales: undefined,
+      notes: '',
+      items: [],
+      customFieldsValues: {},
+      extraColumnsData: {
+        imageSha256: currentInvoice.imageSha256 || currentInvoice.extraColumnsData?.imageSha256,
+        multiInvoiceCheck,
+      },
+      imageBase64: activeImg?.base64,
+      storagePath: undefined,
+      selectedPosition: undefined,
+      multiInvoiceCheck,
+      needsHumanReview: true,
+      auditNotes: [],
+      unclearFields: [],
+      status: 'تحتاج مراجعة',
+      processingStatus: undefined,
+      syncStatus: 'pending',
+      createdAt: now.split('T')[0],
+      updatedAt: now,
+    };
+    onUpdateOperation({ ...operation, invoices: [...invoices, separateRecord], updatedAt: now });
+    onSelectInvoice(newId);
+    setMsg({ type: 'success', text: `تم إنشاء سجل مستقل للفاتورة ${otherPosition === 'top' ? 'العليا' : 'السفلية'}. اختر موضعها ثم اعتمدها بعد المراجعة.` });
   };
 
   const handleApproveAndNext = async () => {
@@ -637,6 +697,14 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+      {currentInvoice.selectedPosition && Number(currentInvoice.multiInvoiceCheck?.detected_count || 0) > 1 && (
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-300 bg-sky-50 p-3 text-sky-950">
+          <div className="text-xs">تم اختيار {currentInvoice.selectedPosition === 'top' ? 'الفاتورة العليا' : 'الفاتورة السفلية'}. يمكنك إبقاء هذه الفاتورة أو إنشاء سجل مستقل للفاتورة الأخرى.</div>
+          <button type="button" onClick={handleCreateOtherInvoiceRecord} className="rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white">
+            معالجة الفاتورة {currentInvoice.selectedPosition === 'top' ? 'السفلية' : 'العليا'} أيضاً كسجل مستقل
+          </button>
         </div>
       )}
       {currentInvoice.needsHumanReview && (
