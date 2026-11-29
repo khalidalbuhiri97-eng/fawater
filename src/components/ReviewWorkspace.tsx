@@ -449,8 +449,8 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           selectedPosition: selectedPosition || currentInvoice.selectedPosition,
           multiInvoiceCheck: ext.multi_invoice_check || currentInvoice.multiInvoiceCheck,
           needsHumanReview: Boolean(ext.needs_human_review ?? ext.needsHumanReview ?? false),
-          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : currentInvoice.auditNotes,
-          unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : currentInvoice.unclearFields,
+          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : (Array.isArray(ext.auditNotes) ? ext.auditNotes : currentInvoice.auditNotes),
+          unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : (Array.isArray(ext.unclearFields) ? ext.unclearFields : currentInvoice.unclearFields),
           imageSha256: ext.image_sha256 || currentInvoice.imageSha256,
           invoiceDataFingerprint: ext.invoice_data_fingerprint || currentInvoice.invoiceDataFingerprint,
           combinedFingerprint: ext.fingerprint || currentInvoice.combinedFingerprint,
@@ -906,6 +906,95 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           ) : (
             <div className="text-xs text-slate-500 py-4 text-center">جاري تحميل حقول القالب الرسمي...</div>
           )}
+
+          {/* Editable invoice line items with live totals */}
+          <div className="mt-4 border-t border-slate-200 pt-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-extrabold text-slate-900">أصناف الفاتورة</h4>
+                <p className="text-[10px] text-slate-500">يمكن تعديل الكمية والسعر والخصم والضريبة؛ يعاد حساب الإجماليات تلقائياً.</p>
+              </div>
+              <button type="button" onClick={() => handleUpdateCurrentInvoice((prev) => ({
+                ...prev,
+                items: [...(prev.items || []), { id: generateUuid(), name: '', quantity: 1, unitPrice: 0, discount: 0, tax: 0, total: 0 }],
+              }))} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">إضافة صنف</button>
+            </div>
+            {(currentInvoice.items || []).length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-xs text-slate-500">لا توجد أصناف مستخرجة. يمكنك إضافتها يدوياً.</div>
+            ) : (
+              <div className="space-y-2">
+                {currentInvoice.items.map((item, index) => (
+                  <div key={item.id || index} className="rounded-xl border border-slate-200 bg-slate-50 p-2">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">الصنف {index + 1}</span>
+                      <button type="button" onClick={() => handleUpdateCurrentInvoice((prev) => ({
+                        ...prev,
+                        items: prev.items.filter((_, itemIndex) => itemIndex !== index),
+                      }))} className="text-[10px] font-bold text-red-600">حذف</button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <label className="col-span-2 text-[10px] text-slate-600 sm:col-span-2">اسم الصنف
+                        <input value={item.name || ''} onChange={(e) => {
+                          const nextItems = currentInvoice.items.map((row, rowIndex) => rowIndex === index ? { ...row, name: e.target.value } : row);
+                          handleUpdateCurrentInvoice((prev) => ({ ...prev, items: nextItems }));
+                        }} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
+                      </label>
+                      {([
+                        ['quantity', 'الكمية'],
+                        ['unitPrice', 'سعر الوحدة'],
+                        ['discount', 'الخصم'],
+                        ['tax', 'الضريبة'],
+                        ['total', 'الإجمالي'],
+                      ] as const).map(([field, label]) => (
+                        <label key={field} className="text-[10px] text-slate-600">{label}
+                          <input type="number" step="any" value={item[field] ?? ''} onChange={(e) => {
+                            const value = toOptionalNum(e.target.value);
+                            const nextItems = currentInvoice.items.map((row, rowIndex) => {
+                              if (rowIndex !== index) return row;
+                              const next = { ...row, [field]: value };
+                              if (field !== 'total') {
+                                const quantity = Number(next.quantity || 0);
+                                const base = quantity * Number(next.unitPrice || 0);
+                                const lineDiscount = next.discountType === 'percent'
+                                  ? base * Number(next.discountPercent || 0) / 100
+                                  : Number(next.discount || 0);
+                                next.total = Math.max(0, base - lineDiscount + (next.pricesIncludeTax ? 0 : Number(next.tax || 0)));
+                              }
+                              return next;
+                            });
+                            const subtotal = nextItems.reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0) * Number(row.unitPrice || 0) -
+                              (row.discountType === 'percent'
+                                ? Number(row.quantity || 0) * Number(row.unitPrice || 0) * Number(row.discountPercent || 0) / 100
+                                : Number(row.discount || 0))), 0);
+                            const taxAmount = nextItems.reduce((sum, row) => sum + Number(row.tax || 0), 0);
+                            const grandTotal = subtotal + (currentInvoice.pricesIncludeTax ? 0 : taxAmount) -
+                              Number(currentInvoice.discount || 0) + Number(currentInvoice.additionalFeesTotal || 0);
+                            handleUpdateCurrentInvoice((prev) => ({ ...prev, items: nextItems, subtotal, taxAmount, grandTotal }));
+                          }} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <label className="text-[10px] text-slate-600">رمز SKU
+                        <input value={item.sku || item.code || ''} onChange={(e) => {
+                          const nextItems = currentInvoice.items.map((row, rowIndex) => rowIndex === index ? { ...row, sku: e.target.value, code: e.target.value } : row);
+                          handleUpdateCurrentInvoice((prev) => ({ ...prev, items: nextItems }));
+                        }} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs" />
+                      </label>
+                      <label className="text-[10px] text-slate-600">نوع الخصم
+                        <select value={item.discountType || 'amount'} onChange={(e) => {
+                          const nextItems = currentInvoice.items.map((row, rowIndex) => rowIndex === index ? { ...row, discountType: e.target.value as 'amount' | 'percent' } : row);
+                          handleUpdateCurrentInvoice((prev) => ({ ...prev, items: nextItems }));
+                        }} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                          <option value="amount">مبلغ</option><option value="percent">نسبة مئوية</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Secondary Supplementary Metadata (Strictly NO duplicates with template columns) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4 border-t border-slate-100">
