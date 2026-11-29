@@ -240,6 +240,7 @@ export async function appendInvoicesToWorkbookBuffer(
     ['قبل الضريبة', 'شامل الضريبة']
   );
   const purTotalCol = findColumnByKeywords(purchasesSheetInfo.columns, ['المبلغ شامل الضريبة', 'شامل الضريبة']);
+  const purFeesCol = findColumnByKeywords(purchasesSheetInfo.columns, ['الرسوم الإضافية', 'رسوم إضافية']);
   const purBalCol = findColumnByKeywords(purchasesSheetInfo.columns, ['الرصيد']);
 
   const seenIds = new Set<string>(alreadyExportedIds);
@@ -367,10 +368,12 @@ export async function appendInvoicesToWorkbookBuffer(
       }
       if (purTotalCol) {
         const grossTotal = inv.grandTotal ?? (inv.subtotal !== undefined || inv.taxAmount !== undefined
-          ? Number(inv.subtotal ?? 0) + Number(inv.taxAmount ?? 0)
+          ? Number(inv.subtotal ?? 0) + (inv.pricesIncludeTax ? 0 : Number(inv.taxAmount ?? 0)) -
+            Number(inv.discount ?? 0) + Number(inv.additionalFeesTotal ?? 0)
           : undefined);
         if (grossTotal !== undefined) row.getCell(purTotalCol.colNumber).value = grossTotal;
       }
+      if (purFeesCol && inv.additionalFeesTotal !== undefined) row.getCell(purFeesCol.colNumber).value = inv.additionalFeesTotal;
       if (purBalCol && inv.balance !== undefined) {
         row.getCell(purBalCol.colNumber).value = inv.balance;
       }
