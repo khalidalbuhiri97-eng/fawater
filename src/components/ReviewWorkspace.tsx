@@ -958,7 +958,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                                 const lineDiscount = next.discountType === 'percent'
                                   ? base * Number(next.discountPercent || 0) / 100
                                   : Number(next.discount || 0);
-                                next.total = Math.max(0, base - lineDiscount + (next.pricesIncludeTax ? 0 : Number(next.tax || 0)));
+                                next.total = Math.max(0, base - lineDiscount + (currentInvoice.pricesIncludeTax ? 0 : Number(next.tax || 0)));
                               }
                               return next;
                             });
