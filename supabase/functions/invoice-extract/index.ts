@@ -16,6 +16,11 @@ const responseSchema = {
     classificationReason: { type: "STRING" },
     invoiceNumber: { type: "STRING", nullable: true },
     invoiceDate: { type: "STRING", nullable: true },
+    day: { type: "STRING", nullable: true },
+    paymentMethod: { type: "STRING", nullable: true },
+    cashSales: { type: "NUMBER", nullable: true },
+    networkSales: { type: "NUMBER", nullable: true },
+    customFieldsExtracted: { type: "OBJECT", additionalProperties: { type: "STRING" } },
     issuerName: { type: "STRING", nullable: true },
     clientName: { type: "STRING", nullable: true },
     issuerTaxId: { type: "STRING", nullable: true },
@@ -88,8 +93,15 @@ function auditInvoice(data: any) {
   return { ...data, audit_notes: notes, unclear_fields: [...unclear], needs_human_review: needsReview };
 }
 
-async function geminiExtract(apiKey: string, model: string, mime: string, base64: string, corrective = "") {
-  const prompt = `اقرأ الفاتورة بدقة ولا تخمّن الأرقام. إذا لم يكن الحقل مقروءاً أعد null وأضفه إلى unclear_fields. قيّم ثقتك من 0 إلى 1 لكل حقل داخل field_confidence ولكل صنف وفي overall_confidence. استخرج أسماء الأصناف والكميات والأسعار والضرائب والخصومات والإجماليات كما تظهر. ${corrective}`;
+async function geminiExtract(apiKey: string, model: string, mime: string, base64: string, corrective = "", customFields: any[] = []) {
+  const customFieldNames = customFields
+    .filter((field: any) => field?.aiExtract !== false)
+    .map((field: any) => String(field?.name || field?.label || field?.id || "").trim())
+    .filter(Boolean);
+  const customInstruction = customFieldNames.length
+    ? "استخرج الحقول الإضافية التالية إذا كانت ظاهرة بوضوح: " + customFieldNames.join("، ") + ". أعدها في customFieldsExtracted."
+    : "customFieldsExtracted يجب أن تكون {}.";
+  const prompt = `اقرأ الفاتورة بدقة ولا تخمّن الأرقام. إذا لم يكن الحقل مقروءاً أعد null وأضفه إلى unclear_fields. قيّم ثقتك من 0 إلى 1 لكل حقل داخل field_confidence ولكل صنف وفي overall_confidence. استخرج أسماء الأصناف والكميات والأسعار والضرائب والخصومات والإجماليات كما تظهر. استخرج day وpaymentMethod وcashSales وnetworkSales فقط إذا كانت ظاهرة صراحة. ${customInstruction} ${corrective}`;
   const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -163,11 +175,12 @@ Deno.serve(async (req: Request) => {
     }
 
     let model = "gemini-2.5-flash";
-    let extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64));
+    const customFields = Array.isArray(input.custom_fields) ? input.custom_fields : [];
+    let extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64, "", customFields));
     if (extracted.needs_human_review) {
       model = "gemini-2.5-pro";
       extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64,
-        "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة."));
+        "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة.", customFields));
     }
 
     const rawInvoiceDate = String(extracted.invoiceDate || "");
@@ -185,6 +198,9 @@ Deno.serve(async (req: Request) => {
       document_type: extracted.documentType,
       invoice_number: extracted.invoiceNumber || "",
       invoice_date: safeInvoiceDate,
+      day: extracted.day || "",
+      cash_sales: extracted.cashSales,
+      network_sales: extracted.networkSales,
       issuer_name: extracted.issuerName || "",
       client_name: extracted.clientName || "",
       issuer_tax_id: extracted.issuerTaxId || "",
