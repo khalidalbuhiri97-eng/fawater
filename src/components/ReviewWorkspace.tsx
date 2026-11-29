@@ -352,7 +352,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     try {
       const nowIso = new Date().toISOString();
       const isEligible = (inv: InvoiceRecord): boolean => {
-        if (inv.status !== 'مكتملة' || inv.status === 'فشل' || inv.multiInvoiceCheck?.requires_user_selection ||
+        if (inv.status !== 'مكتملة' || inv.multiInvoiceCheck?.requires_user_selection ||
             (Number(inv.multiInvoiceCheck?.detected_count || 0) > 1 && !inv.selectedPosition)) return false;
         if (inv.documentType !== 'مبيعات' && inv.documentType !== 'مشتريات') return false;
         if (!inv.invoiceDate || !inv.invoiceDate.trim()) return false;
@@ -836,7 +836,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   <option value="مشتريات">مشتريات</option>
                 </select>
                 <button
-                  onClick={handleRunAiForThis}
+                  onClick={() => void handleRunAiForThis()}
                   disabled={extractingSingle}
                   title="إعادة تحليل بالذكاء الاصطناعي" aria-label="إعادة تحليل بالذكاء الاصطناعي" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-500 disabled:bg-slate-700"
                 >
