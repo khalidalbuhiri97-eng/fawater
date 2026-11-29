@@ -14,6 +14,7 @@ async function extractInvoiceViaEdgeFunction(params: {
   userId: string;
   storagePath: string;
   mimeType: string;
+  customFields: any[];
 }): Promise<any> {
   const supabaseUrl = (process.env.SUPABASE_URL || 'https://fryrlbgonkvounnarfwd.supabase.co').replace(/\/+$/, '');
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -31,6 +32,7 @@ async function extractInvoiceViaEdgeFunction(params: {
       user_id: params.userId,
       storage_path: params.storagePath,
       mime_type: params.mimeType,
+      custom_fields: params.customFields || [],
     }),
   });
   const payload: any = await response.json().catch(() => ({}));
@@ -1277,6 +1279,7 @@ export class ServerBatchQueueManager {
             userId: batch.createdBy,
             storagePath: item.storagePath,
             mimeType: item.mimeType,
+            customFields: batch.customFields,
           });
 
           const classifiedType =
