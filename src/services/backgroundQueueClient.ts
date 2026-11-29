@@ -14,6 +14,30 @@ import {
 } from './localStore';
 import { authenticatedFetch, getSupabaseBrowserClient } from '../auth/supabaseClient';
 
+
+export async function getCurrentUserAiQuota(): Promise<{
+  monthlyLimit: number;
+  monthlyUsed: number;
+  remaining: number;
+} | null> {
+  try {
+    const client = getSupabaseBrowserClient();
+    const { data: authData, error: authError } = await client.auth.getUser();
+    if (authError || !authData.user) return null;
+    const { data, error } = await client
+      .from('user_ai_quotas')
+      .select('monthly_limit,monthly_used')
+      .eq('user_id', authData.user.id)
+      .maybeSingle();
+    if (error || !data) return null;
+    const monthlyLimit = Number(data.monthly_limit || 0);
+    const monthlyUsed = Number(data.monthly_used || 0);
+    return { monthlyLimit, monthlyUsed, remaining: Math.max(monthlyLimit - monthlyUsed, 0) };
+  } catch {
+    return null;
+  }
+}
+
 export async function enqueueAiBackgroundBatch(params: {
   organization: Operation;
   files: Array<{
