@@ -113,6 +113,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   const [manualType, setManualType] = useState<'مبيعات' | 'مشتريات'>('مبيعات');
   const [manualInvoice, setManualInvoice] = useState<InvoiceRecord>(() => createEmptyManualInvoice('مبيعات'));
   const [manualImage, setManualImage] = useState<{ fileName: string; base64: string; mimeType: string } | null>(null);
+  const [manualPreviewUrl, setManualPreviewUrl] = useState<string>();
   const [manualFiles, setManualFiles] = useState<File[]>([]);
   const [activeManualImageIndex, setActiveManualImageIndex] = useState(0);
   const [manualDrafts, setManualDrafts] = useState<Record<number, InvoiceRecord>>({});
@@ -146,6 +147,26 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
         });
     }
   }, [isOpen, initialMode]);
+
+  useEffect(() => {
+    if (!manualImage?.base64) {
+      setManualPreviewUrl(undefined);
+      return;
+    }
+    let objectUrl: string | undefined;
+    try {
+      const binary = atob(manualImage.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+      objectUrl = URL.createObjectURL(new Blob([bytes], { type: manualImage.mimeType || 'image/jpeg' }));
+      setManualPreviewUrl(objectUrl);
+    } catch {
+      setManualPreviewUrl(undefined);
+    }
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [manualImage?.base64, manualImage?.mimeType]);
 
   if (!isOpen) return null;
 
@@ -698,7 +719,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
 
                 {manualImage ? (
                   <div
-                    className="relative flex h-[24dvh] min-h-[145px] max-h-[270px] items-center justify-center overflow-hidden p-2"
+                    className="relative flex h-[24dvh] min-h-[145px] max-h-[270px] items-center justify-center overflow-hidden p-0"
                     onTouchStart={(event) => setManualTouchStartX(event.touches[0]?.clientX ?? null)}
                     onTouchEnd={(event) => {
                       if (manualTouchStartX === null) return;
@@ -716,14 +737,14 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
                     )}
                     {manualImage.mimeType === 'application/pdf' ? (
                       <embed
-                        src={`data:application/pdf;base64,${manualImage.base64}`}
+                        src={manualPreviewUrl || `data:application/pdf;base64,${manualImage.base64}`}
                         type="application/pdf"
                         className="h-full w-full rounded-lg"
                       />
                     ) : (
                       <img
                         onClick={() => { setManualZoom(1); setImageLightboxOpen(true); }}
-                        src={`data:${manualImage.mimeType};base64,${manualImage.base64}`}
+                        src={manualPreviewUrl || `data:${manualImage.mimeType};base64,${manualImage.base64}`}
                         alt="معاينة الفاتورة"
                         style={{ transform: `rotate(${manualRotation}deg) scale(${manualZoom})`, transition: 'transform 0.2s ease' }}
                         className="max-h-full max-w-full object-contain rounded-lg cursor-zoom-in"
