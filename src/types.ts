@@ -29,6 +29,9 @@ export interface InvoiceItem {
   unit?: string;
   unitPrice?: number;
   discount?: number;
+  discountPercent?: number;
+  discountType?: 'amount' | 'percent';
+  sku?: string;
   tax?: number;
   total?: number;
 }
@@ -61,6 +64,10 @@ export interface InvoiceRecord {
   taxAmount?: number;
   taxRate?: number;
   discount?: number;
+  pricesIncludeTax?: boolean;
+  additionalFees?: Array<{ name: string; amount?: number; tax?: number; total?: number }>;
+  additionalFeesTotal?: number;
+  lineDiscountTotal?: number;
   grandTotal?: number;
   notes: string;
   items: InvoiceItem[];
