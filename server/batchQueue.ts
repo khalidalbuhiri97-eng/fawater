@@ -2,10 +2,47 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getSupabaseAdmin } from './supabaseAdmin.js';
-import { extractInvoiceWithGemini, normalizeMimeType, stripDataUrlPrefix } from './geminiExtractor.js';
+import { normalizeMimeType, stripDataUrlPrefix } from './geminiExtractor.js';
 import { generateOfficialExcelOnServer, ServerExportEntry } from './excelServerExporter.js';
 import { normalizeInvoiceDate } from './dateUtils.js';
 import { findDuplicateInvoiceServer } from './invoiceDeduplication.js';
+
+
+async function extractInvoiceViaEdgeFunction(params: {
+  invoiceId: string;
+  organizationId: string;
+  userId: string;
+  storagePath: string;
+  mimeType: string;
+  customFields: any[];
+}): Promise<any> {
+  const supabaseUrl = (process.env.SUPABASE_URL || 'https://fryrlbgonkvounnarfwd.supabase.co').replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!serviceKey) throw new Error('SUPABASE_SERVICE_ROLE_KEY غير مضبوط على الخادم.');
+  const response = await fetch(`${supabaseUrl}/functions/v1/invoice-extract`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${serviceKey}`,
+      apikey: serviceKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      invoice_id: params.invoiceId,
+      organization_id: params.organizationId,
+      user_id: params.userId,
+      storage_path: params.storagePath,
+      mime_type: params.mimeType,
+      custom_fields: params.customFields || [],
+    }),
+  });
+  const payload: any = await response.json().catch(() => ({}));
+  if (!response.ok || !payload?.success) {
+    const quota = payload?.quota;
+    const suffix = quota ? ` (المتبقي: ${quota.remaining ?? 0})` : '';
+    throw new Error((payload?.error || `فشل استخراج الفاتورة عبر Edge Function (${response.status})`) + suffix);
+  }
+  return payload.data;
+}
 
 export type TaskProcessingStatus = 'pending' | 'processing' | 'completed' | 'failed';
 
@@ -166,6 +203,11 @@ export class ServerBatchQueueManager {
         attempts: item.attempts,
         error_message: item.errorMessage || null,
         extracted_data: item.invoiceRecord || null,
+        fingerprint: item.invoiceRecord?.fingerprint || null,
+        overall_confidence: item.invoiceRecord?.overallConfidence ?? null,
+        needs_human_review: Boolean(item.invoiceRecord?.needsHumanReview),
+        extraction_notes: item.invoiceRecord?.auditNotes || [],
+        unclear_fields: item.invoiceRecord?.unclearFields || [],
         locked_at: item.status === 'processing' ? item.updatedAt : null,
         completed_at: item.status === 'completed' ? item.updatedAt : null,
         updated_at: item.updatedAt,
@@ -271,6 +313,11 @@ export class ServerBatchQueueManager {
           balance: invoice.balance ?? null,
           notes: invoice.notes || '',
           classification_reason: invoice.classificationReason || '',
+          overall_confidence: invoice.overallConfidence ?? null,
+          field_confidence: invoice.fieldConfidence || {},
+          needs_human_review: Boolean(invoice.needsHumanReview),
+          audit_notes: Array.isArray(invoice.auditNotes) ? invoice.auditNotes : [],
+          unclear_fields: Array.isArray(invoice.unclearFields) ? invoice.unclearFields : [],
           status: invoice.status,
           error_message: invoice.errorMessage || null,
           custom_fields_values: invoice.customFieldsValues || {},
@@ -1225,16 +1272,14 @@ export class ServerBatchQueueManager {
         await this.persistLocalState();
 
         try {
-          const base64 = await this.loadAttachmentBase64(item);
-          const ext = await extractInvoiceWithGemini({
+          if (!item.storagePath) throw new Error('مسار صورة الفاتورة غير موجود في التخزين الآمن.');
+          const ext = await extractInvoiceViaEdgeFunction({
             invoiceId: item.invoiceId,
-            imageBase64: base64,
+            organizationId: batch.organizationId,
+            userId: batch.createdBy,
+            storagePath: item.storagePath,
             mimeType: item.mimeType,
-            fileName: item.fileName,
             customFields: batch.customFields,
-            organizationName: batch.organizationName,
-            activityType: batch.activityType,
-            manualDocumentType: item.manualDocumentType,
           });
 
           const classifiedType =
@@ -1266,6 +1311,12 @@ export class ServerBatchQueueManager {
             cashSales: toOptionalNum(ext.cashSales),
             networkSales: toOptionalNum(ext.networkSales),
             notes: ext.notes || '',
+            overallConfidence: Number(ext.overall_confidence ?? 0),
+            fieldConfidence: ext.field_confidence && typeof ext.field_confidence === 'object' ? ext.field_confidence : {},
+            fingerprint: ext.fingerprint || undefined,
+            needsHumanReview: Boolean(ext.needs_human_review),
+            auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : [],
+            unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : [],
             items: Array.isArray(ext.items)
               ? ext.items.map((it: any) => ({
                   id: it?.id && UUID_REGEX.test(it.id) ? it.id : crypto.randomUUID(),

@@ -19,7 +19,7 @@ import {
 import { InvoiceRecord, Operation } from '../types';
 import { saveInvoiceImage } from '../services/dbService';
 import { generateUuid } from '../services/localStore';
-import { enqueueAiBackgroundBatch } from '../services/backgroundQueueClient';
+import { enqueueAiBackgroundBatch, getCurrentUserAiQuota } from '../services/backgroundQueueClient';
 import {
   getOfficialTemplate,
   getSheetSchemaByType,
@@ -82,6 +82,51 @@ async function computeFileSha256(file: File): Promise<string> {
   return '';
 }
 
+
+async function inspectInvoiceImageQuality(file: File): Promise<string[]> {
+  if (!file.type.startsWith('image/')) return [];
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 360 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return [];
+    context.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const pixels = context.getImageData(0, 0, width, height).data;
+    let brightness = 0;
+    const gray = new Float32Array(width * height);
+    for (let i = 0, p = 0; i < pixels.length; i += 4, p++) {
+      const value = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+      gray[p] = value;
+      brightness += value;
+    }
+    brightness /= gray.length || 1;
+    let edgeEnergy = 0;
+    let samples = 0;
+    for (let y = 1; y < height - 1; y += 2) {
+      for (let x = 1; x < width - 1; x += 2) {
+        const p = y * width + x;
+        const lap = 4 * gray[p] - gray[p - 1] - gray[p + 1] - gray[p - width] - gray[p + width];
+        edgeEnergy += lap * lap;
+        samples++;
+      }
+    }
+    const blurScore = samples ? edgeEnergy / samples : 0;
+    const warnings: string[] = [];
+    if (brightness < 42) warnings.push('الإضاءة منخفضة جداً');
+    if (blurScore < 18) warnings.push('الصورة تبدو ضبابية أو خارج التركيز');
+    if (width < 180 || height < 180) warnings.push('دقة الصورة منخفضة');
+    return warnings;
+  } catch {
+    return [];
+  }
+}
+
 function makeNameSizeKey(name?: string, size?: number): string {
   const n = String(name || '').trim().toLowerCase();
   const s = Number(size || 0);
@@ -108,6 +153,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
   const [extracting, setExtracting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressLabel, setUploadProgressLabel] = useState('تهيئة الملفات للرفع...');
+  const [aiQuota, setAiQuota] = useState<{ monthlyLimit: number; monthlyUsed: number; remaining: number } | null>(null);
 
   // Manual mode state (persists across preview/field edits and type toggles)
   const [manualType, setManualType] = useState<'مبيعات' | 'مشتريات'>('مبيعات');
@@ -136,6 +182,7 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
       setErrorMsg('');
       setDuplicateNotice('');
       setManualSuccessMsg('');
+      getCurrentUserAiQuota().then(setAiQuota);
       getOfficialTemplate()
         .then((tpl) => {
           setTemplateSheets(tpl.sheets);
@@ -424,8 +471,19 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
     setErrorMsg('');
     setDuplicateNotice('');
     try {
+      const qualityChecks = await Promise.all(files.map(async (file) => ({
+        file,
+        warnings: await inspectInvoiceImageQuality(file),
+      })));
+      const rejectedQuality = qualityChecks.filter((item) => item.warnings.length > 0);
+      const qualityAccepted = qualityChecks.filter((item) => item.warnings.length === 0).map((item) => item.file);
+      if (rejectedQuality.length > 0) {
+        const details = rejectedQuality.map((item) => `${item.file.name}: ${item.warnings.join('، ')}`).join(' | ');
+        setErrorMsg(`تم إيقاف ${rejectedQuality.length} صورة قبل إرسالها حتى لا يُستهلك رصيدك على نتيجة ضعيفة. أعد تصويرها بإضاءة جيدة وثبات وتركيز أوضح. ${details}`);
+      }
+      if (qualityAccepted.length === 0) return;
       const { accepted, skippedCount } = await filterNonDuplicateFiles(
-        files,
+        qualityAccepted,
         selectedFiles.map((item) => item.file)
       );
       if (skippedCount > 0) {
@@ -853,6 +911,13 @@ export const BatchUploadModal: React.FC<BatchUploadModalProps> = ({
           ) : (
             /* ==================== AI UPLOAD ==================== */
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 sm:space-y-5 pb-2">
+
+              {aiQuota && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs">
+                  <span className="font-semibold text-sky-900">رصيدك الشخصي لمعالجة الفواتير هذا الشهر</span>
+                  <span className="font-extrabold tabular-nums text-sky-950">{aiQuota.remaining} متبقية من {aiQuota.monthlyLimit}</span>
+                </div>
+              )}
 
               {/* Manual / Auto Classification Selector for AI */}
               <div className="p-2 sm:p-3 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">

@@ -76,6 +76,12 @@ export interface InvoiceRecord {
   imageFileSize?: number;
   errorMessage?: string;
   classificationReason?: string;
+  overallConfidence?: number;
+  fieldConfidence?: Record<string, number>;
+  fingerprint?: string;
+  needsHumanReview?: boolean;
+  auditNotes?: string[];
+  unclearFields?: string[];
   syncStatus?: SyncStatus;
   syncError?: string;
   createdAt: string;
