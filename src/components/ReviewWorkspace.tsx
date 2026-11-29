@@ -1,4 +1,4 @@
-import { authenticatedFetch } from '../auth/supabaseClient';
+import { getSupabaseBrowserClient } from '../auth/supabaseClient';
 import React, { useEffect, useState } from 'react';
 import {
   ChevronRight,
@@ -369,24 +369,32 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     setMsg(null);
 
     try {
-      const res = await authenticatedFetch('/api/extract-invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          invoiceId: currentInvoice.id,
-          organizationId: operation.id,
-          ...(currentInvoice.storagePath ? { storagePath: currentInvoice.storagePath } : { imageBase64: activeImg.base64 }),
-          mimeType: activeImg.mimeType || 'image/jpeg',
-          fileName: currentInvoice.imageFileName,
-          customFields: operation.customFields,
-          organizationName: operation.name,
-          activityType: operation.activityType,
-          manualDocumentType: aiClassifyHint,
-        }),
+      const supabase = getSupabaseBrowserClient();
+      let storagePath = currentInvoice.storagePath || '';
+      const mimeType = activeImg.mimeType || 'image/jpeg';
+      if (!storagePath) {
+        const binary = atob(activeImg.base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+        const safeName = (currentInvoice.imageFileName || 'invoice.jpg').replace(/[^a-zA-Z0-9._-]/g, '_');
+        storagePath = `${operation.id}/${currentInvoice.id}/${safeName}`;
+        const { error: uploadError } = await supabase.storage.from('invoice-images').upload(
+          storagePath,
+          new Blob([bytes], { type: mimeType }),
+          { contentType: mimeType, upsert: true }
+        );
+        if (uploadError) throw uploadError;
+      }
+      const { data: extraction, error: extractionError } = await supabase.functions.invoke('invoice-extract', {
+        body: {
+          invoice_id: currentInvoice.id,
+          organization_id: operation.id,
+          storage_path: storagePath,
+          mime_type: mimeType,
+        },
       });
-
-      const data = await res.json();
-      if (res.ok && data.success && data.data) {
+      if (!extractionError && extraction?.success && extraction.data) {
+        const data = extraction;
         const ext = data.data;
         const classifiedType: DocumentType =
           aiClassifyHint === 'مبيعات' || aiClassifyHint === 'مشتريات'
@@ -415,6 +423,12 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           cashSales: toOptionalNum(ext.cashSales) ?? currentInvoice.cashSales,
           networkSales: toOptionalNum(ext.networkSales) ?? currentInvoice.networkSales,
           notes: ext.notes || currentInvoice.notes,
+          overallConfidence: Number(ext.overall_confidence ?? 0),
+          fieldConfidence: ext.field_confidence || {},
+          needsHumanReview: Boolean(ext.needs_human_review),
+          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : [],
+          unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : [],
+          storagePath,
           items: Array.isArray(ext.items)
             ? ext.items.map((it: any) => ({
                 id: generateUuid(),
@@ -440,7 +454,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
         updateInvoiceInList(updated);
         setMsg({ type: 'success', text: 'تم استخراج بيانات الفاتورة وتصنيفها عبر Gemini AI.' });
       } else {
-        setMsg({ type: 'error', text: data.error || 'فشل الاستخراج الذكي' });
+        setMsg({ type: 'error', text: extractionError?.message || extraction?.error || 'فشل الاستخراج الذكي' });
       }
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'خطأ في الاتصال بالخادم' });
@@ -520,8 +534,27 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       )}
 
       {/* Warnings for missing critical fields or duplicates */}
-      {(hasDuplicateWarning || needsType || missingDate || missingCashNetworkSplit || currentInvoice.errorMessage) && (
-        <div className="mx-1 my-1 max-h-24 shrink-0 space-y-1 overflow-y-auto">
+      {(hasDuplicateWarning || needsType || missingDate || missingCashNetworkSplit || currentInvoice.errorMessage || currentInvoice.needsHumanReview || (currentInvoice.auditNotes?.length || 0) > 0) && (
+        <div className="mx-1 my-1 max-h-36 shrink-0 space-y-1 overflow-y-auto">
+          {currentInvoice.needsHumanReview && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="mb-1 flex items-center justify-between gap-2 font-bold">
+                <span>تحتاج هذه الفاتورة إلى مراجعة بشرية</span>
+                <span className="tabular-nums">الثقة: {Math.round((currentInvoice.overallConfidence || 0) * 100)}%</span>
+              </div>
+              {currentInvoice.unclearFields?.length ? (
+                <p className="mb-1">الحقول غير المؤكدة: {currentInvoice.unclearFields.join('، ')}</p>
+              ) : null}
+              {currentInvoice.fieldConfidence && Object.entries(currentInvoice.fieldConfidence).filter(([, score]) => Number(score) < 0.75).length > 0 ? (
+                <p>حقول بثقة منخفضة: {Object.entries(currentInvoice.fieldConfidence).filter(([, score]) => Number(score) < 0.75).map(([field, score]) => `${field} (${Math.round(Number(score) * 100)}%)`).join('، ')}</p>
+              ) : null}
+            </div>
+          )}
+          {(currentInvoice.auditNotes || []).map((note, index) => (
+            <div key={index} className="rounded-xl border border-amber-200 bg-white p-2.5 text-xs text-amber-900">
+              <AlertTriangle className="mr-1 inline h-3.5 w-3.5" />{note}
+            </div>
+          ))}
           {hasDuplicateWarning && (
             <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-900 text-xs font-semibold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
