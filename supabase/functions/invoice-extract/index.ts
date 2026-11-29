@@ -129,7 +129,7 @@ Deno.serve(async (req: Request) => {
       const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
       const { data: authData, error: authError } = await userClient.auth.getUser();
       if (authError || !authData.user) return json({ error: "Invalid session" }, 401);
-      actorId = actorId;
+      actorId = authData.user.id;
     }
     if (!/^[0-9a-f-]{36}$/i.test(actorId)) return json({ error: "Invalid user identity" }, 400);
     const invoiceId = String(input.invoice_id || "");
