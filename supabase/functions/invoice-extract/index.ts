@@ -244,7 +244,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const rawInvoiceDate = String(extracted.invoiceDate || "");
-    const dateMatch = /^\\d{4}-\\d{2}-\\d{2}$/.test(rawInvoiceDate);
+    const dateMatch = /^\d{4}-\d{2}-\d{2}$/.test(rawInvoiceDate);
     const parsedDate = dateMatch ? new Date(`${rawInvoiceDate}T00:00:00.000Z`) : null;
     const safeInvoiceDate = parsedDate && !Number.isNaN(parsedDate.getTime()) &&
       parsedDate.toISOString().slice(0, 10) === rawInvoiceDate ? rawInvoiceDate : null;
