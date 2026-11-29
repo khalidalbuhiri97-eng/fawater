@@ -179,8 +179,19 @@ Deno.serve(async (req: Request) => {
     let extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64, "", customFields));
     if (extracted.needs_human_review) {
       model = "gemini-2.5-pro";
-      extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64,
-        "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة.", customFields));
+      try {
+        extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64,
+          "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة.", customFields));
+      } catch (proError) {
+        // Keep the valid Flash extraction for human review if Pro is unavailable or rate-limited.
+        extracted.needs_human_review = true;
+        extracted.audit_notes = [
+          ...(extracted.audit_notes || []),
+          "تعذر تشغيل نموذج التدقيق المتقدم Gemini Pro؛ تم الاحتفاظ بنتيجة Flash مع إلزام المراجعة البشرية.",
+        ];
+        model = "gemini-2.5-flash";
+        console.warn("Gemini Pro escalation unavailable:", proError);
+      }
     }
 
     const rawInvoiceDate = String(extracted.invoiceDate || "");
