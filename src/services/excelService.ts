@@ -282,7 +282,9 @@ export async function appendInvoicesToWorkbookBuffer(
       const row = salesWs.getRow(nextSalesRow);
 
       if (salesDateCol) {
-        row.getCell(salesDateCol.colNumber).value = parseExcelDateValue(inv.invoiceDate);
+        const dateCell = row.getCell(salesDateCol.colNumber);
+        dateCell.value = parseExcelDateValue(inv.invoiceDate);
+        dateCell.numFmt = 'dd/mm/yyyy';
       }
       if (salesDayCol && inv.day) {
         row.getCell(salesDayCol.colNumber).value = inv.day;
@@ -351,7 +353,9 @@ export async function appendInvoicesToWorkbookBuffer(
         if (paymentMethod !== undefined && paymentMethod !== '') row.getCell(purPaymentCol.colNumber).value = paymentMethod;
       }
       if (purDateCol) {
-        row.getCell(purDateCol.colNumber).value = parseExcelDateValue(inv.invoiceDate);
+        const dateCell = row.getCell(purDateCol.colNumber);
+        dateCell.value = parseExcelDateValue(inv.invoiceDate);
+        dateCell.numFmt = 'dd/mm/yyyy';
       }
       if (purInvoiceNumberCol && inv.invoiceNumber) row.getCell(purInvoiceNumberCol.colNumber).value = inv.invoiceNumber;
       if (purTaxIdCol && inv.issuerTaxId) row.getCell(purTaxIdCol.colNumber).value = inv.issuerTaxId;
@@ -396,6 +400,27 @@ export async function appendInvoicesToWorkbookBuffer(
       nextPurchasesRow++;
       purchasesWritten++;
     }
+  }
+
+  // Normalize totals after writing: dates and invoice identifiers must never be summed.
+  if (purchasesSheetInfo.totalsRowNumber) {
+    const totalsRow = purchasesWs.getRow(purchasesSheetInfo.totalsRowNumber);
+    if (purDateCol) {
+      const dateCell = totalsRow.getCell(purDateCol.colNumber);
+      dateCell.value = null;
+      dateCell.numFmt = 'dd/mm/yyyy';
+    }
+    if (purOperationCol) totalsRow.getCell(purOperationCol.colNumber).value = null;
+    if (purInvoiceNumberCol) totalsRow.getCell(purInvoiceNumberCol.colNumber).value = null;
+    const dataEnd = Math.max(purchasesSheetInfo.dataStartRowNumber, nextPurchasesRow - 1);
+    for (const col of [purSubtotalCol, purTaxCol, purTotalCol]) {
+      if (col) totalsRow.getCell(col.colNumber).value = {
+        formula: `SUM(${col.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${col.colLetter}${dataEnd})`,
+      };
+    }
+    if (purBalCol) totalsRow.getCell(purBalCol.colNumber).value = {
+      formula: `IFERROR(LOOKUP(2,1/(${purBalCol.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${purBalCol.colLetter}${dataEnd}<>""),${purBalCol.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${purBalCol.colLetter}${dataEnd}),0)`,
+    };
   }
 
   const outArrayBuffer = await workbook.xlsx.writeBuffer();
