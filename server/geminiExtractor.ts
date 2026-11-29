@@ -268,7 +268,8 @@ ${typeInstruction}
 فحص تعدد الفواتير إلزامي قبل الاستخراج: افحص كامل الصورة بحثاً عن فاتورتين منفصلتين أو إيصالين مستقلين في موضعين رأسيين (علوي وسفلي). لا تعتبر تكرار النص داخل فاتورة واحدة فاتورة ثانية.
 أعد أولاً multi_invoice_check بالشكل {detected_count:number, requires_user_selection:boolean, selected_position:"top"|"bottom"|null, candidates:[{position:"top"|"bottom",issuerName,invoiceNumber,grandTotal,confidence}]}.
 إذا اكتشفت فاتورتين ولم يرسل selectedPosition، لا تدمج بياناتهما ولا تستخرج فاتورة افتراضية؛ أعد المرشحين فقط مع requires_user_selection=true.
-إذا أرسل المستخدم selectedPosition، استخرج موضعه وحده وتجاهل الآخر تماماً، ولا تستخدم أي رقم أو تاريخ أو مبلغ من الجزء الآخر.
+${selectedPosition ? `اختيار المستخدم: ${selectedPosition === 'top' ? 'الفاتورة العليا (top)' : 'الفاتورة السفلية (bottom)'}. استخرج هذه الفاتورة وحدها وتجاهل الأخرى.` : 'لم يحدد المستخدم فاتورة بعد؛ لا تدمج بيانات فاتورتين.'}
+لا تستخدم أي رقم أو تاريخ أو مبلغ من الجزء الآخر.
 المفاتيح عند وجود اختيار أو فاتورة واحدة:
 documentType, classificationReason, invoiceNumber, invoiceDate(YYYY-MM-DD), day(عربي),
 issuerName, paymentMethod, clientName, issuerTaxId, clientTaxId, currency,
