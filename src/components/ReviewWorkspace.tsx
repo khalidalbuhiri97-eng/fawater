@@ -268,7 +268,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     try {
       const nowIso = new Date().toISOString();
       const isEligible = (inv: InvoiceRecord): boolean => {
-        if (inv.status === 'فشل' || inv.multiInvoiceCheck?.requires_user_selection ||
+        if (inv.status !== 'مكتملة' || inv.status === 'فشل' || inv.multiInvoiceCheck?.requires_user_selection ||
             (Number(inv.multiInvoiceCheck?.detected_count || 0) > 1 && !inv.selectedPosition)) return false;
         if (inv.documentType !== 'مبيعات' && inv.documentType !== 'مشتريات') return false;
         if (!inv.invoiceDate || !inv.invoiceDate.trim()) return false;
@@ -301,38 +301,12 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
         }
       }
 
-      // Pass 2: approve all eligible non-duplicate pending invoices, and keep duplicates unapproved
+      // Export only invoices the user explicitly approved in the review screen.
+      // Pending/review invoices are never silently approved by an export action.
       const nextInvoices: InvoiceRecord[] = invoices.map((inv) => {
-        if (keptCompletedIds.has(inv.id)) {
-          return inv;
-        }
-        if (!isEligible(inv)) {
-          skippedIncomplete += 1;
-          return inv;
-        }
-        const dup = findDuplicateInvoice(inv, acceptedPool);
-        if (dup.isDuplicate) {
-          skippedDuplicates += 1;
-          const dupNote = `تنبيه تكرار (مستبعدة من Excel): ${dup.reason || 'مطابقة لفاتورة سابقة'}`;
-          return {
-            ...inv,
-            status: 'تحتاج مراجعة',
-            classificationReason: inv.classificationReason?.includes('تنبيه تكرار')
-              ? inv.classificationReason
-              : dupNote,
-            syncStatus: 'pending',
-            updatedAt: nowIso,
-          };
-        }
-        newlyApproved += 1;
-        const approved: InvoiceRecord = {
-          ...inv,
-          status: 'مكتملة',
-          syncStatus: 'pending',
-          updatedAt: nowIso,
-        };
-        acceptedPool.push(approved);
-        return approved;
+        if (keptCompletedIds.has(inv.id)) return inv;
+        if (inv.status !== 'مكتملة') skippedIncomplete += 1;
+        return inv;
       });
 
       const updatedOperation: Operation = {
@@ -849,14 +823,14 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                 onClick={() => void handleApproveAllAndExportExcel()}
                 disabled={exportingAll || extractingSingle || invoices.length === 0}
                 className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-50"
-                title="اعتماد جميع الفواتير الصالحة غير المكررة وتصديرها إلى ملف Excel مرة واحدة"
+                title="تصدير الفواتير التي اعتمدتها يدوياً فقط إلى ملف Excel"
               >
                 {exportingAll ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
                 )}
-                <span>{exportingAll ? 'جاري الاعتماد والتصدير...' : 'اعتماد الكل وحفظها في Excel'}</span>
+                <span>{exportingAll ? 'جاري الاعتماد والتصدير...' : 'تصدير الفواتير المعتمدة إلى Excel'}</span>
               </button>
             </div>
           </div>
