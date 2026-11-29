@@ -170,10 +170,21 @@ Deno.serve(async (req: Request) => {
         "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة."));
     }
 
+    const rawInvoiceDate = String(extracted.invoiceDate || "");
+    const dateMatch = /^\\d{4}-\\d{2}-\\d{2}$/.test(rawInvoiceDate);
+    const parsedDate = dateMatch ? new Date(`${rawInvoiceDate}T00:00:00.000Z`) : null;
+    const safeInvoiceDate = parsedDate && !Number.isNaN(parsedDate.getTime()) &&
+      parsedDate.toISOString().slice(0, 10) === rawInvoiceDate ? rawInvoiceDate : null;
+    if (rawInvoiceDate && !safeInvoiceDate) {
+      extracted.unclear_fields = [...new Set([...(extracted.unclear_fields || []), "invoiceDate"])];
+      extracted.audit_notes = [...(extracted.audit_notes || []), "تعذر التحقق من صيغة تاريخ الفاتورة؛ يرجى مراجعته يدوياً."];
+      extracted.needs_human_review = true;
+    }
+
     const { error: updateError } = await admin.from("invoices").update({
       document_type: extracted.documentType,
       invoice_number: extracted.invoiceNumber || "",
-      invoice_date: extracted.invoiceDate || null,
+      invoice_date: safeInvoiceDate,
       issuer_name: extracted.issuerName || "",
       client_name: extracted.clientName || "",
       issuer_tax_id: extracted.issuerTaxId || "",
