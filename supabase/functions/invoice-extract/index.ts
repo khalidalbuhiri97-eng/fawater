@@ -186,6 +186,7 @@ Deno.serve(async (req: Request) => {
       grand_total: extracted.grandTotal,
       notes: extracted.notes || "",
       overall_confidence: extracted.overall_confidence,
+      field_confidence: extracted.field_confidence || {},
       needs_human_review: extracted.needs_human_review,
       audit_notes: extracted.audit_notes,
       unclear_fields: extracted.unclear_fields,
