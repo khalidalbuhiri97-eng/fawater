@@ -391,6 +391,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           organization_id: operation.id,
           storage_path: storagePath,
           mime_type: mimeType,
+          custom_fields: operation.customFields || [],
         },
       });
       if (!extractionError && extraction?.success && extraction.data) {
@@ -425,6 +426,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           notes: ext.notes || currentInvoice.notes,
           overallConfidence: Number(ext.overall_confidence ?? 0),
           fieldConfidence: ext.field_confidence || {},
+          fingerprint: ext.fingerprint || undefined,
           needsHumanReview: Boolean(ext.needs_human_review),
           auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : [],
           unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : [],
