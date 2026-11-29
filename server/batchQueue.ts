@@ -15,7 +15,7 @@ async function extractInvoiceViaEdgeFunction(params: {
   storagePath: string;
   mimeType: string;
 }): Promise<any> {
-  const supabaseUrl = (process.env.SUPABASE_URL || 'https://fryrlbgonkvounnarfwd.supabase.co').replace(/\\/$/, '');
+  const supabaseUrl = (process.env.SUPABASE_URL || 'https://fryrlbgonkvounnarfwd.supabase.co').replace(/\/+$/, '');
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!serviceKey) throw new Error('SUPABASE_SERVICE_ROLE_KEY غير مضبوط على الخادم.');
   const response = await fetch(`${supabaseUrl}/functions/v1/invoice-extract`, {
