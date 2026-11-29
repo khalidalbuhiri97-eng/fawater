@@ -406,7 +406,11 @@ export async function generateOfficialExcelOnServer(params: {
       ensureWritableRowBeforeTotals(salesWs, nextSalesRow, salesSheetInfo, workbook);
       const row = salesWs.getRow(nextSalesRow);
 
-      if (salesDateCol) row.getCell(salesDateCol.colNumber).value = parseExcelDateValue(inv.invoiceDate);
+      if (salesDateCol) {
+        const dateCell = row.getCell(salesDateCol.colNumber);
+        dateCell.value = parseExcelDateValue(inv.invoiceDate);
+        dateCell.numFmt = 'dd/mm/yyyy';
+      }
       if (salesDayCol && inv.day) row.getCell(salesDayCol.colNumber).value = inv.day;
       if (salesCashCol && inv.cashSales !== undefined && inv.cashSales !== null) {
         row.getCell(salesCashCol.colNumber).value = Number(inv.cashSales);
@@ -466,7 +470,11 @@ export async function generateOfficialExcelOnServer(params: {
       ensureWritableRowBeforeTotals(purchasesWs, nextPurchasesRow, purchasesSheetInfo, workbook);
       const row = purchasesWs.getRow(nextPurchasesRow);
 
-      if (purDateCol) row.getCell(purDateCol.colNumber).value = parseExcelDateValue(inv.invoiceDate);
+      if (purDateCol) {
+        const dateCell = row.getCell(purDateCol.colNumber);
+        dateCell.value = parseExcelDateValue(inv.invoiceDate);
+        dateCell.numFmt = 'dd/mm/yyyy';
+      }
       if (purSupplierCol && inv.issuerName) row.getCell(purSupplierCol.colNumber).value = inv.issuerName;
       if (purPaymentCol) {
         const paymentMethod = inv.customFieldsValues?.__official_payment_method
@@ -528,6 +536,27 @@ export async function generateOfficialExcelOnServer(params: {
       nextPurchasesRow++;
       purchasesWritten++;
     }
+  }
+
+  // Repair the template totals row on every export, even when no row insertion occurs.
+  // Invoice dates and invoice numbers are identifiers, not additive amounts.
+  if (purchasesSheetInfo.totalsRowNumber) {
+    const totalsRow = purchasesWs.getRow(purchasesSheetInfo.totalsRowNumber);
+    if (purDateCol) {
+      const dateCell = totalsRow.getCell(purDateCol.colNumber);
+      dateCell.value = null;
+      dateCell.numFmt = 'dd/mm/yyyy';
+    }
+    if (purInvoiceNumberCol) totalsRow.getCell(purInvoiceNumberCol.colNumber).value = null;
+    const dataEnd = Math.max(purchasesSheetInfo.dataStartRowNumber, nextPurchasesRow - 1);
+    for (const col of [purSubtotalCol, purTaxCol, purTotalCol]) {
+      if (col) totalsRow.getCell(col.colNumber).value = {
+        formula: `SUM(${col.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${col.colLetter}${dataEnd})`,
+      };
+    }
+    if (purBalCol) totalsRow.getCell(purBalCol.colNumber).value = {
+      formula: `IFERROR(LOOKUP(2,1/(${purBalCol.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${purBalCol.colLetter}${dataEnd}<>""),${purBalCol.colLetter}${purchasesSheetInfo.dataStartRowNumber}:${purBalCol.colLetter}${dataEnd}),0)`,
+    };
   }
 
   const outArrayBuffer = await workbook.xlsx.writeBuffer();
