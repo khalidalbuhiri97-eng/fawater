@@ -163,6 +163,10 @@ export interface ExtractedInvoiceData {
   taxAmount: number | null;
   taxRate: number | null;
   discount: number | null;
+  pricesIncludeTax?: boolean;
+  additionalFees?: Array<{ name: string; amount?: number | null; tax?: number | null; total?: number | null }>;
+  additionalFeesTotal?: number;
+  lineDiscountTotal?: number;
   grandTotal: number | null;
   cashSales: number | null;
   networkSales: number | null;
@@ -173,6 +177,10 @@ export interface ExtractedInvoiceData {
   image_sha256?: string;
   invoice_data_fingerprint?: string;
   fingerprint?: string;
+  needsHumanReview?: boolean;
+  auditNotes?: string[];
+  unclearFields?: string[];
+  math_audit?: { issues: string[] };
 }
 
 export class ExtractionValidationError extends Error {
@@ -273,7 +281,7 @@ ${selectedPosition ? `اختيار المستخدم: ${selectedPosition === 'top
 المفاتيح عند وجود اختيار أو فاتورة واحدة:
 documentType, classificationReason, invoiceNumber, invoiceDate(YYYY-MM-DD), day(عربي),
 issuerName, paymentMethod, clientName, issuerTaxId, clientTaxId, currency,
-subtotal, taxAmount, taxRate, discount, grandTotal, cashSales, networkSales,
+subtotal, taxAmount, taxRate, discount, pricesIncludeTax, additionalFees[{name,amount,tax,total}], grandTotal, cashSales, networkSales,
 notes, items[{name,code,sku,quantity,unit,unitPrice,discount,discountPercent,discountType,tax,total}],
 customFieldsExtracted.
 الحقول غير المقروءة أو غير الموجودة = null، وitems = [] عند عدم وجود أصناف.
@@ -405,6 +413,15 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
       taxAmount: toOptionalNumber(parsedData.taxAmount),
       taxRate: toOptionalNumber(parsedData.taxRate),
       discount: toOptionalNumber(parsedData.discount),
+      pricesIncludeTax: parsedData.pricesIncludeTax === true,
+      additionalFees: Array.isArray(parsedData.additionalFees) ? parsedData.additionalFees.map((fee: any) => ({
+        name: String(fee?.name || ''),
+        amount: toOptionalNumber(fee?.amount),
+        tax: toOptionalNumber(fee?.tax),
+        total: toOptionalNumber(fee?.total),
+      })) : [],
+      additionalFeesTotal: 0,
+      lineDiscountTotal: 0,
       grandTotal: toOptionalNumber(parsedData.grandTotal),
       cashSales: toOptionalNumber(parsedData.cashSales),
       networkSales: toOptionalNumber(parsedData.networkSales),
@@ -416,6 +433,51 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
           : {},
     };
 
+    const auditIssues: string[] = [];
+    const unclearFields = new Set<string>(Array.isArray(parsedData.unclear_fields) ? parsedData.unclear_fields.map(String) : []);
+    let lineDiscountTotal = 0;
+    for (let index = 0; index < sanitized.items.length; index++) {
+      const item = sanitized.items[index] || {};
+      const quantity = toOptionalNumber(item.quantity);
+      const unitPrice = toOptionalNumber(item.unitPrice);
+      const base = quantity !== null && unitPrice !== null ? quantity * unitPrice : null;
+      const discountType = item.discountType === 'percent' ? 'percent' : 'amount';
+      const discountValue = toOptionalNumber(item.discountPercent ?? item.discount) ?? 0;
+      const lineDiscount = base === null ? 0 : (discountType === 'percent' ? base * discountValue / 100 : discountValue);
+      lineDiscountTotal += lineDiscount;
+      if (discountType === 'percent' && (discountValue < 0 || discountValue > 100)) {
+        auditIssues.push(`الصنف ${index + 1}: نسبة الخصم غير صالحة.`);
+        unclearFields.add(`items[${index}].discountPercent`);
+      }
+      const itemTotal = toOptionalNumber(item.total);
+      if (base !== null && itemTotal !== null) {
+        const tax = toOptionalNumber(item.tax) ?? 0;
+        const expected = base - lineDiscount + (sanitized.pricesIncludeTax ? 0 : tax);
+        if (Math.abs(expected - itemTotal) > 0.05) {
+          auditIssues.push(`الصنف ${index + 1}: إجمالي الصنف لا يطابق تفاصيله.`);
+          unclearFields.add(`items[${index}].total`);
+        }
+      }
+    }
+    sanitized.additionalFeesTotal = (sanitized.additionalFees || []).reduce((sum, fee) => {
+      if (fee.total !== null && fee.total !== undefined) return sum + Number(fee.total);
+      return sum + Number(fee.amount || 0) + (sanitized.pricesIncludeTax ? 0 : Number(fee.tax || 0));
+    }, 0);
+    sanitized.lineDiscountTotal = lineDiscountTotal;
+    if (sanitized.subtotal !== null && sanitized.grandTotal !== null) {
+      const expected = sanitized.subtotal + (sanitized.pricesIncludeTax ? 0 : (sanitized.taxAmount || 0)) -
+        (sanitized.discount || 0) + sanitized.additionalFeesTotal;
+      if (Math.abs(expected - sanitized.grandTotal) > 0.05) {
+        auditIssues.push('الإجمالي النهائي لا يطابق المجموع والضريبة والخصم والرسوم؛ يرجى التحقق يدوياً.');
+        unclearFields.add('grandTotal');
+      }
+    }
+    sanitized.auditNotes = auditIssues;
+    sanitized.unclearFields = [...unclearFields];
+    sanitized.math_audit = { issues: auditIssues };
+    sanitized.needsHumanReview = auditIssues.length > 0 || unclearFields.size > 0 ||
+      Number(parsedData.overall_confidence ?? 1) < 0.85;
+
     const imageSha256 = createHash('sha256').update(Buffer.from(cleanBase64, 'base64')).digest('hex');
     const invoiceIdentity = [
       sanitized.issuerTaxId,
@@ -425,8 +487,14 @@ ${customFieldNames ? `الحقول الإضافية المطلوبة: ${customFi
       sanitized.clientTaxId,
       sanitized.currency.toLocaleUpperCase('en'),
       sanitized.grandTotal === null ? '' : Number(sanitized.grandTotal).toFixed(2),
-    ].map((value) => String(value ?? '').trim().replace(/\\s+/g, ' ')).join('|');
-    const invoiceDataFingerprint = createHash('sha256').update(invoiceIdentity).digest('hex');
+    ].map((value) => String(value ?? '').trim().replace(/\s+/g, ' ')).join('|');
+    const hasStableIdentity = Boolean(
+      sanitized.invoiceNumber || sanitized.issuerTaxId ||
+      (sanitized.issuerName && sanitized.invoiceDate && sanitized.grandTotal !== null)
+    );
+    const invoiceDataFingerprint = hasStableIdentity
+      ? createHash('sha256').update(invoiceIdentity).digest('hex')
+      : '';
     const combinedFingerprint = createHash('sha256')
       .update(imageSha256 + '|' + invoiceDataFingerprint + '|' + (selectedPosition || 'single'))
       .digest('hex');
