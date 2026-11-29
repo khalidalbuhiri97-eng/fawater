@@ -134,7 +134,11 @@ Deno.serve(async (req: Request) => {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     fingerprint = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
     const mime = file.type || input.mime_type || "image/jpeg";
-    const base64 = btoa(String.fromCharCode(...bytes));
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
+    const base64 = btoa(binary);
     const { data: reservation, error: reserveError } = await admin.rpc("reserve_user_ai_quota", {
       p_user_id: authData.user.id, p_invoice_id: invoiceId, p_fingerprint: fingerprint,
     });
