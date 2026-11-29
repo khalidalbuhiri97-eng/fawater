@@ -222,13 +222,13 @@ returns trigger
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $func$
 begin
   insert into public.user_ai_quotas(user_id) values (new.id)
   on conflict (user_id) do nothing;
   return new;
 end;
-$;
+$func$;
 
 drop trigger if exists on_auth_user_created_ai_quota on auth.users;
 create trigger on_auth_user_created_ai_quota
