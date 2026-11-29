@@ -106,6 +106,8 @@ export function findDuplicateInvoice<T extends Partial<InvoiceRecord> & { id?: s
 
   for (const existing of existingList) {
     if (!existing || (candidate.id && existing.id && candidate.id === existing.id)) continue;
+    if (candidate.selectedPosition && existing.selectedPosition &&
+        candidate.selectedPosition !== existing.selectedPosition) continue;
 
     const exSha = getInvoiceSha256(existing);
     const candCombined = getInvoiceCombinedFingerprint(candidate);
