@@ -1303,6 +1303,7 @@ export class ServerBatchQueueManager {
             networkSales: toOptionalNum(ext.networkSales),
             notes: ext.notes || '',
             overallConfidence: Number(ext.overall_confidence ?? 0),
+            fieldConfidence: ext.field_confidence && typeof ext.field_confidence === 'object' ? ext.field_confidence : {},
             needsHumanReview: Boolean(ext.needs_human_review),
             auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : [],
             unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : [],
