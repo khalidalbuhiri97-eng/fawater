@@ -307,6 +307,7 @@ export class ServerBatchQueueManager {
           notes: invoice.notes || '',
           classification_reason: invoice.classificationReason || '',
           overall_confidence: invoice.overallConfidence ?? null,
+          field_confidence: invoice.fieldConfidence || {},
           needs_human_review: Boolean(invoice.needsHumanReview),
           audit_notes: Array.isArray(invoice.auditNotes) ? invoice.auditNotes : [],
           unclear_fields: Array.isArray(invoice.unclearFields) ? invoice.unclearFields : [],
