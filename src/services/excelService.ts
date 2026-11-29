@@ -410,6 +410,7 @@ export async function appendInvoicesToWorkbookBuffer(
       dateCell.value = null;
       dateCell.numFmt = 'dd/mm/yyyy';
     }
+    if (purOperationCol) totalsRow.getCell(purOperationCol.colNumber).value = null;
     if (purInvoiceNumberCol) totalsRow.getCell(purInvoiceNumberCol.colNumber).value = null;
     const dataEnd = Math.max(purchasesSheetInfo.dataStartRowNumber, nextPurchasesRow - 1);
     for (const col of [purSubtotalCol, purTaxCol, purTotalCol]) {
