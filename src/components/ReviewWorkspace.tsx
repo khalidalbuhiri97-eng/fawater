@@ -69,6 +69,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [aiClassifyHint, setAiClassifyHint] = useState<'auto' | 'مبيعات' | 'مشتريات'>('auto');
   const [templateSheets, setTemplateSheets] = useState<TemplateSheetInfo[]>([]);
   const [hydratedImages, setHydratedImages] = useState<Record<string, { base64: string; mimeType: string }>>({});
+  const [activeImageObjectUrl, setActiveImageObjectUrl] = useState<string>();
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -120,6 +121,29 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       cancelled = true;
     };
   }, [operation.id, invoices.length]);
+
+  useEffect(() => {
+    const image = currentInvoice?.imageBase64
+      ? { base64: currentInvoice.imageBase64, mimeType: currentInvoice.imageMimeType || 'image/jpeg' }
+      : currentInvoice ? hydratedImages[currentInvoice.id] : undefined;
+    if (!image?.base64) {
+      setActiveImageObjectUrl(undefined);
+      return;
+    }
+    let objectUrl: string | undefined;
+    try {
+      const binary = atob(image.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+      objectUrl = URL.createObjectURL(new Blob([bytes], { type: image.mimeType || 'image/jpeg' }));
+      setActiveImageObjectUrl(objectUrl);
+    } catch {
+      setActiveImageObjectUrl(undefined);
+    }
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [currentInvoice?.id, currentInvoice?.imageBase64, currentInvoice?.imageMimeType, hydratedImages[currentInvoice?.id || '']?.base64]);
 
   if (!currentInvoice) {
     return (
@@ -686,13 +710,13 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
               {activeImg?.base64 ? (
                 activeImg.mimeType === 'application/pdf' ? (
                   <embed
-                    src={`data:application/pdf;base64,${activeImg.base64}`}
+                    src={activeImageObjectUrl || `data:application/pdf;base64,${activeImg.base64}`}
                     type="application/pdf"
                     className="h-full min-h-[220px] w-full rounded-lg"
                   />
                 ) : (
                   <img
-                    src={`data:${activeImg.mimeType || 'image/jpeg'};base64,${activeImg.base64}`}
+                    src={activeImageObjectUrl || `data:${activeImg.mimeType || 'image/jpeg'};base64,${activeImg.base64}`}
                     alt="معاينة الفاتورة"
                     onClick={() => { if (zoom <= 1) setImageLightboxOpen(true); }}
                     onDoubleClick={() => setZoom((value) => value > 1 ? 1 : 2.5)}
