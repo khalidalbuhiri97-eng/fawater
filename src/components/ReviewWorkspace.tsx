@@ -507,7 +507,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           selectedPosition: selectedPosition || currentInvoice.selectedPosition,
           multiInvoiceCheck: ext.multi_invoice_check || currentInvoice.multiInvoiceCheck,
           needsHumanReview: Boolean(ext.needs_human_review ?? ext.needsHumanReview ?? false),
-          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : (Array.isArray(ext.auditNotes) ? ext.auditNotes : currentInvoice.auditNotes),
+          auditNotes: Array.isArray(ext.audit_notes) ? ext.audit_notes : (Array.isArray(ext.auditNotes) ? ext.auditNotes : (Array.isArray(ext.math_audit?.issues) ? ext.math_audit.issues : currentInvoice.auditNotes)),
           unclearFields: Array.isArray(ext.unclear_fields) ? ext.unclear_fields : (Array.isArray(ext.unclearFields) ? ext.unclearFields : currentInvoice.unclearFields),
           imageSha256: ext.image_sha256 || currentInvoice.imageSha256,
           invoiceDataFingerprint: ext.invoice_data_fingerprint || currentInvoice.invoiceDataFingerprint,
@@ -975,7 +975,12 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
 
           {/* Editable invoice line items with live totals */}
           <div className="mt-4 border-t border-slate-200 pt-4">
-            <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input type="checkbox" checked={Boolean(currentInvoice.pricesIncludeTax)}
+                  onChange={(event) => handleFieldChange('pricesIncludeTax', event.target.checked)} />
+                الأسعار شاملة الضريبة
+              </label>
               <div>
                 <h4 className="text-sm font-extrabold text-slate-900">أصناف الفاتورة</h4>
                 <p className="text-[10px] text-slate-500">يمكن تعديل الكمية والسعر والخصم والضريبة؛ يعاد حساب الإجماليات تلقائياً.</p>
@@ -1008,7 +1013,8 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                       {([
                         ['quantity', 'الكمية'],
                         ['unitPrice', 'سعر الوحدة'],
-                        ['discount', 'الخصم'],
+                        ['discount', 'الخصم بالمبلغ'],
+                        ['discountPercent', 'نسبة الخصم %'],
                         ['tax', 'الضريبة'],
                         ['total', 'الإجمالي'],
                       ] as const).map(([field, label]) => (
