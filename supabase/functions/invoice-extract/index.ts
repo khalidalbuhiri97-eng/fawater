@@ -1,0 +1,206 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+const responseSchema = {
+  type: "OBJECT",
+  properties: {
+    documentType: { type: "STRING", enum: ["مبيعات", "مشتريات", "يحتاج تحديد النوع"] },
+    classificationReason: { type: "STRING" },
+    invoiceNumber: { type: "STRING", nullable: true },
+    invoiceDate: { type: "STRING", nullable: true },
+    issuerName: { type: "STRING", nullable: true },
+    clientName: { type: "STRING", nullable: true },
+    issuerTaxId: { type: "STRING", nullable: true },
+    clientTaxId: { type: "STRING", nullable: true },
+    currency: { type: "STRING", nullable: true },
+    subtotal: { type: "NUMBER", nullable: true },
+    taxAmount: { type: "NUMBER", nullable: true },
+    taxRate: { type: "NUMBER", nullable: true },
+    discount: { type: "NUMBER", nullable: true },
+    grandTotal: { type: "NUMBER", nullable: true },
+    notes: { type: "STRING" },
+    overall_confidence: { type: "NUMBER" },
+    extraction_notes: { type: "ARRAY", items: { type: "STRING" } },
+    unclear_fields: { type: "ARRAY", items: { type: "STRING" } },
+    items: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING" },
+          code: { type: "STRING", nullable: true },
+          quantity: { type: "NUMBER", nullable: true },
+          unit: { type: "STRING", nullable: true },
+          unitPrice: { type: "NUMBER", nullable: true },
+          discount: { type: "NUMBER", nullable: true },
+          tax: { type: "NUMBER", nullable: true },
+          total: { type: "NUMBER", nullable: true },
+          confidence: { type: "NUMBER" },
+          unclear_fields: { type: "ARRAY", items: { type: "STRING" } },
+        },
+        required: ["name", "confidence", "unclear_fields"],
+      },
+    },
+  },
+  required: ["documentType", "classificationReason", "overall_confidence", "extraction_notes", "unclear_fields", "items", "notes"],
+};
+
+function auditInvoice(data: any) {
+  const notes: string[] = [...(Array.isArray(data.extraction_notes) ? data.extraction_notes : [])];
+  const unclear = new Set<string>(Array.isArray(data.unclear_fields) ? data.unclear_fields : []);
+  for (let i = 0; i < (data.items || []).length; i++) {
+    const item = data.items[i];
+    if (Number.isFinite(item.quantity) && Number.isFinite(item.unitPrice) && Number.isFinite(item.total)) {
+      const expected = item.quantity * item.unitPrice - Number(item.discount || 0);
+      if (Math.abs(expected - item.total) > 0.02) {
+        notes.push(`الصنف ${i + 1}: حاصل الكمية × سعر الوحدة لا يطابق إجمالي الصنف.`);
+        unclear.add(`items[${i}].total`);
+      }
+    }
+    if (Number(item.confidence ?? 0) < 0.75) unclear.add(`items[${i}]`);
+  }
+  const sub = Number(data.subtotal);
+  const tax = Number(data.taxAmount || 0);
+  const discount = Number(data.discount || 0);
+  const total = Number(data.grandTotal);
+  if (Number.isFinite(sub) && Number.isFinite(total)) {
+    const expected = sub + tax - discount;
+    if (Math.abs(expected - total) > 0.05) {
+      notes.push("الإجمالي النهائي لا يطابق المجموع قبل الضريبة + الضريبة - الخصم؛ يلزم التحقق من طريقة احتساب المستند.");
+      unclear.add("grandTotal");
+    }
+  }
+  const confidence = Number(data.overall_confidence ?? 0);
+  const needsReview = confidence < 0.85 || unclear.size > 0 || notes.length > 0;
+  return { ...data, audit_notes: notes, unclear_fields: [...unclear], needs_human_review: needsReview };
+}
+
+async function geminiExtract(apiKey: string, model: string, mime: string, base64: string, corrective = "") {
+  const prompt = `اقرأ الفاتورة بدقة ولا تخمّن الأرقام. إذا لم يكن الحقل مقروءاً أعد null وأضفه إلى unclear_fields. قيّم ثقتك من 0 إلى 1 لكل صنف وفي overall_confidence. استخرج أسماء الأصناف والكميات والأسعار والضرائب والخصومات والإجماليات كما تظهر. ${corrective}`;
+  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ parts: [{ inline_data: { mime_type: mime, data: base64 } }, { text: prompt }] }],
+      generationConfig: { temperature: 0.1, responseMimeType: "application/json", responseSchema },
+    }),
+  });
+  const body = await resp.json();
+  if (!resp.ok) throw new Error(body?.error?.message || `Gemini HTTP ${resp.status}`);
+  const text = body?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
+  if (!text) throw new Error("Gemini returned an empty response");
+  return JSON.parse(text);
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!supabaseUrl || !anonKey || !serviceKey || !geminiKey) return json({ error: "Server secrets are not configured" }, 503);
+  const authHeader = req.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) return json({ error: "Authentication required" }, 401);
+  const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
+  const { data: authData, error: authError } = await userClient.auth.getUser();
+  if (authError || !authData.user) return json({ error: "Invalid session" }, 401);
+
+  let fingerprint = "";
+  const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  try {
+    const input = await req.json();
+    const invoiceId = String(input.invoice_id || "");
+    const organizationId = String(input.organization_id || "");
+    const storagePath = String(input.storage_path || "");
+    if (!/^[0-9a-f-]{36}$/i.test(invoiceId) || !/^[0-9a-f-]{36}$/i.test(organizationId) || !storagePath.startsWith(`${organizationId}/${invoiceId}/`)) {
+      return json({ error: "Invalid invoice, organization or storage path" }, 400);
+    }
+    const { data: membership } = await admin.from("organization_members").select("id").eq("organization_id", organizationId).eq("user_id", authData.user.id).eq("status", "active").maybeSingle();
+    if (!membership) return json({ error: "You are not an active member of this organization" }, 403);
+    const { data: invoice } = await admin.from("invoices").select("id,organization_id").eq("id", invoiceId).eq("organization_id", organizationId).maybeSingle();
+    if (!invoice) return json({ error: "Invoice not found" }, 404);
+    const { data: file, error: fileError } = await admin.storage.from("invoice-images").download(storagePath);
+    if (fileError || !file) return json({ error: "Invoice image not found" }, 404);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    fingerprint = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    const mime = file.type || input.mime_type || "image/jpeg";
+    const base64 = btoa(String.fromCharCode(...bytes));
+    const { data: reservation, error: reserveError } = await admin.rpc("reserve_user_ai_quota", {
+      p_user_id: authData.user.id, p_invoice_id: invoiceId, p_fingerprint: fingerprint,
+    });
+    if (reserveError) throw reserveError;
+    if (!reservation?.allowed) {
+      if (reservation?.duplicate) return json({ error: "تمت معالجة هذا الملف مسبقاً لهذا المستخدم.", duplicate: true, quota: reservation }, 409);
+      return json({ error: "انتهى رصيد معالجة الفواتير لهذا الشهر.", code: "QUOTA_EXCEEDED", quota: reservation }, 402);
+    }
+
+    let model = "gemini-2.5-flash";
+    let extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64));
+    if (extracted.needs_human_review) {
+      model = "gemini-2.5-pro";
+      extracted = auditInvoice(await geminiExtract(geminiKey, model, mime, base64,
+        "أعد الفحص كخبير تدقيق. ركز على الأرقام والحقول التالية: " + extracted.unclear_fields.join(", ") + ". صحح أي عدم تطابق حسابي ولا تستنتج قيمة غير ظاهرة."));
+    }
+
+    const { error: updateError } = await admin.from("invoices").update({
+      document_type: extracted.documentType,
+      invoice_number: extracted.invoiceNumber || "",
+      invoice_date: extracted.invoiceDate || null,
+      issuer_name: extracted.issuerName || "",
+      client_name: extracted.clientName || "",
+      issuer_tax_id: extracted.issuerTaxId || "",
+      client_tax_id: extracted.clientTaxId || "",
+      currency: extracted.currency || "",
+      subtotal: extracted.subtotal,
+      tax_amount: extracted.taxAmount,
+      tax_rate: extracted.taxRate,
+      discount: extracted.discount,
+      grand_total: extracted.grandTotal,
+      notes: extracted.notes || "",
+      overall_confidence: extracted.overall_confidence,
+      needs_human_review: extracted.needs_human_review,
+      audit_notes: extracted.audit_notes,
+      unclear_fields: extracted.unclear_fields,
+      status: extracted.needs_human_review ? "تحتاج مراجعة" : "مكتملة",
+      updated_at: new Date().toISOString(),
+    }).eq("id", invoiceId).eq("organization_id", organizationId);
+    if (updateError) throw updateError;
+
+    const { error: itemsDeleteError } = await admin.from("invoice_items").delete().eq("invoice_id", invoiceId);
+    if (itemsDeleteError) throw itemsDeleteError;
+    if (extracted.items.length) {
+      const rows = extracted.items.map((item: any) => ({
+        invoice_id: invoiceId, name: item.name || "", code: item.code || null,
+        quantity: item.quantity ?? null, unit: item.unit || null,
+        unit_price: item.unitPrice ?? null, discount: item.discount ?? null,
+        tax: item.tax ?? null, total: item.total ?? null,
+      }));
+      const { error: insertError } = await admin.from("invoice_items").insert(rows);
+      if (insertError) throw insertError;
+    }
+
+    await admin.from("ai_extraction_logs").insert({
+      invoice_id: invoiceId, provider: "gemini", model_name: model, status: "success",
+      extracted_data: extracted, processing_time_ms: null,
+    });
+    const { data: completion, error: completeError } = await admin.rpc("complete_user_ai_quota", {
+      p_user_id: authData.user.id, p_fingerprint: fingerprint, p_model_name: model,
+    });
+    if (completeError) throw completeError;
+    return json({ success: true, data: extracted, quota: completion });
+  } catch (error) {
+    if (fingerprint) await admin.rpc("refund_user_ai_quota", { p_user_id: authData.user.id, p_fingerprint: fingerprint });
+    console.error("invoice-extract:", error);
+    return json({ error: error instanceof Error ? error.message : "Invoice extraction failed" }, 500);
+  }
+});
